@@ -46,6 +46,11 @@ if (dryRun) {
 }
 
 fs.mkdirSync(path.dirname(configPath), { recursive: true });
+if (fs.existsSync(configPath)) {
+  const backupPath = `${configPath}.bak`;
+  fs.copyFileSync(configPath, backupPath);
+  console.log(`Backed up existing config -> ${backupPath}`);
+}
 fs.writeFileSync(configPath, JSON.stringify(current, null, 2) + "\n", "utf8");
 console.log(`Registered "solomon" in ${configPath}`);
 console.log("Restart Claude Desktop to activate Solomon.");
