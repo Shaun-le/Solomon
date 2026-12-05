@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { StageEngine } from "../src/engine.mjs";
+import { SolomonStore } from "../src/store.mjs";
+
+function makeEngine() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-engine-"));
+  const store = new SolomonStore({ dataDir: dir });
+  const engine = new StageEngine(store);
+  return { dir, store, engine };
+}
+
+test("pipeline mode runs sequential handoffs and live speech", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const s0 = engine.startRun({ goal: "Thiết kế chiến lược ra mắt sản phẩm", team_id: "quick-trio" });
+    assert.equal(s0.run.status, "running");
+    assert.equal(s0.brief.agent_id, "analyst");
+
+    engine.agentSpeak(s0.run.run_id, "analyst", "Đang phân tách tệp khách hàng mục tiêu…");
+    assert.equal(s0.run.agent_states.analyst.speech, "Đang phân tách tệp khách hàng mục tiêu…");
+
+    const s1 = engine.completeStep({
+      run_id: s0.run.run_id,
+      agent_id: "analyst",
+      speech: "Đã vạch xong 3 trụ cột ra mắt!",
+      output: "Phân tích chi tiết 3 trụ cột...",
+    });
+    assert.equal(s1.brief.agent_id, "critic");
+    assert.equal(s1.run.handoff.from, "analyst");
+    assert.equal(s1.run.handoff.to, "critic");
+
+    const s2 = engine.completeStep({
+      run_id: s0.run.run_id,
+      agent_id: "critic",
+      speech: "Cẩn thận chi phí kéo user đầu tiên.",
+      output: "Phản biện 2 điểm yếu...",
+    });
+    assert.equal(s2.brief.agent_id, "synthesizer");
+
+    const s3 = engine.completeStep({
+      run_id: s0.run.run_id,
+      agent_id: "synthesizer",
+      speech: "Chốt kế hoạch gọn nhẹ 4 tuần!",
+      output: "Kế hoạch cuối cùng hoàn chỉnh.",
+    });
+    assert.equal(s3.run.status, "completed");
+    assert.equal(s3.brief, null);
+    assert.equal(s3.run.final_output, "Kế hoạch cuối cùng hoàn chỉnh.");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("critic_loop repeats until target score or max_rounds and retains highest-scoring draft", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const start = engine.startRun({ goal: "Viết landing page cho Solomon", team_id: "critic-loop" });
+    const runId = start.run.run_id;
+    assert.equal(start.brief.agent_id, "writer");
+    assert.equal(start.brief.round, 1);
+
+    // Round 1 -> score 7.0 (< 8.5) -> loops to Round 2
+    let step = engine.completeStep({ run_id: runId, agent_id: "writer", speech: "Xong nháp 1", output: "Draft V1" });
+    assert.equal(step.brief.agent_id, "judge");
+    step = engine.completeStep({ run_id: runId, agent_id: "judge", speech: "Cần sắc hơn", output: "Thiếu ví dụ", score: 7.0 });
+    assert.equal(step.run.status, "running");
+    assert.equal(step.brief.agent_id, "writer");
+    assert.equal(step.brief.round, 2);
+
+    // Round 2 -> score 8.2 (< 8.5) -> loops to Round 3
+    step = engine.completeStep({ run_id: runId, agent_id: "writer", speech: "Xong nháp 2", output: "Draft V2 (Best)" });
+    step = engine.completeStep({ run_id: runId, agent_id: "judge", speech: "Khá tốt rồi", output: "Tốt nhưng còn dài", score: 8.2 });
+    assert.equal(step.brief.round, 3);
+
+    // Round 3 -> score 7.8 (lower than V2) -> stops at max_rounds, keeps V2!
+    step = engine.completeStep({ run_id: runId, agent_id: "writer", speech: "Xong nháp 3", output: "Draft V3 (Too short)" });
+    step = engine.completeStep({ run_id: runId, agent_id: "judge", speech: "Hơi cụt ý", output: "Mất chi tiết", score: 7.8 });
+    assert.equal(step.run.status, "completed");
+    assert.equal(step.run.loop.stop_reason, "max_rounds");
+    assert.equal(step.run.loop.best_round, 2);
+    assert.equal(step.run.loop.best_score, 8.2);
+    assert.equal(step.run.final_output, "Draft V2 (Best)");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("auto_router summons only chosen specialists and skips the rest", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const start = engine.startRun({ goal: "Tối ưu hiệu năng WebSocket", team_id: "smart-router" });
+    const runId = start.run.run_id;
+    assert.equal(start.brief.phase, "route");
+
+    let step = engine.completeStep({
+      run_id: runId,
+      agent_id: "lead",
+      speech: "Triệu tập Kỹ thuật & Kiểm định!",
+      output: "Bài toán thuần kỹ thuật và rủi ro tải cao.",
+      selected_agents: ["engineer", "critic"],
+    });
+    assert.equal(step.brief.agent_id, "engineer");
+    assert.equal(step.run.agent_states.researcher.status, "skipped");
+    assert.equal(step.run.agent_states.strategist.status, "skipped");
+
+    step = engine.completeStep({ run_id: runId, agent_id: "engineer", speech: "Đề xuất backpressure", output: "Giải pháp kỹ thuật" });
+    assert.equal(step.brief.agent_id, "critic");
+
+    step = engine.completeStep({ run_id: runId, agent_id: "critic", speech: "Soi memory leak", output: "Rủi ro bộ nhớ" });
+    assert.equal(step.brief.agent_id, "lead");
+    assert.equal(step.brief.phase, "synthesize");
+
+    step = engine.completeStep({ run_id: runId, agent_id: "lead", speech: "Chốt phương án!", output: "Tổng hợp hoàn chỉnh" });
+    assert.equal(step.run.status, "completed");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("approval gate supports revise with feedback and then approve", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const start = engine.startRun({ goal: "Xây hệ thống plugin mới", team_id: "code-squad" });
+    const runId = start.run.run_id;
+
+    // Architect has approval_after: true
+    const paused = engine.completeStep({
+      run_id: runId,
+      agent_id: "architect",
+      speech: "Đã xong bản thiết kế v1",
+      output: "Kiến trúc ban đầu",
+    });
+    assert.equal(paused.run.status, "waiting_approval");
+    assert.equal(paused.waiting_approval.agent_id, "architect");
+
+    // Request revision with feedback -> architect runs again with feedback injected
+    const revised = engine.approveGate(runId, "revise", "Bỏ Redis, dùng file JSON cục bộ thôi");
+    assert.equal(revised.run.status, "running");
+    assert.equal(revised.brief.agent_id, "architect");
+    assert.match(revised.brief.instructions, /Bỏ Redis/);
+
+    // Resubmit architect -> pauses again -> approve -> advances to builder
+    engine.completeStep({
+      run_id: runId,
+      agent_id: "architect",
+      speech: "Đã bỏ Redis, dùng JSON cục bộ!",
+      output: "Kiến trúc v2 siêu gọn",
+    });
+    const approved = engine.approveGate(runId, "approve", "Rất ổn");
+    assert.equal(approved.run.status, "running");
+    assert.equal(approved.brief.agent_id, "builder");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

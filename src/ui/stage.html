@@ -1,0 +1,1244 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solomon — Multi-Agent Stage</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: var(--color-background-primary, #ffffff);
+    --bg-elev: var(--color-background-secondary, #f8fafc);
+    --fg: var(--color-text-primary, #0f172a);
+    --muted: var(--color-text-secondary, #64748b);
+    --border: var(--color-border-primary, rgba(15, 23, 42, .12));
+    --soft: rgba(100, 116, 139, .08);
+    --accent: #7c3aed;
+    --accent-soft: rgba(124, 58, 237, .12);
+    --emerald: #059669;
+    --amber: #d97706;
+    --red: #dc2626;
+    --sky: #0284c7;
+    font-family: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
+  }
+  :root[data-theme="dark"] {
+    --bg: var(--color-background-primary, #1b1a19);
+    --bg-elev: var(--color-background-secondary, #242321);
+    --fg: var(--color-text-primary, #f5f5f4);
+    --muted: var(--color-text-secondary, #a8a29e);
+    --border: var(--color-border-primary, rgba(255, 255, 255, .13));
+    --soft: rgba(255, 255, 255, .055);
+    --accent: #a78bfa;
+    --accent-soft: rgba(167, 139, 250, .16);
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --sky: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: transparent; color: var(--fg); font-size: 13px; line-height: 1.45; }
+  .app { padding: 12px 14px 16px; max-width: 920px; margin: 0 auto; }
+
+  /* Top bar */
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .brand { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 14px; letter-spacing: -.01em; }
+  .brand-badge { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+  .tabs { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--soft); border: 1px solid var(--border); gap: 2px; }
+  .tab { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600;
+    padding: 4px 10px; border-radius: 7px; cursor: pointer; transition: background .15s, color .15s; }
+  .tab:hover { color: var(--fg); }
+  .tab.active { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+
+  /* Common pills & buttons */
+  .pill { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 2px 8px;
+    font-size: 11px; font-weight: 600; border: 1px solid var(--border); white-space: nowrap; }
+  .pill.running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
+  .pill.completed { color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 45%, transparent); }
+  .pill.waiting_approval, .pill.waiting { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 50%, transparent); }
+  .pill.cancelled, .pill.failed { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+  .pill.mode { color: var(--muted); font-weight: 500; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--fg); padding: 5px 10px;
+    font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; transition: opacity .15s, border-color .15s, background .15s; }
+  .btn:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.emerald { background: var(--emerald); border-color: var(--emerald); color: #fff; font-weight: 600; }
+  .btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, var(--border)); }
+  .btn.sm { padding: 3px 8px; font-size: 11px; border-radius: 7px; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  .btn.ghost:hover:not(:disabled) { background: var(--soft); color: var(--fg); }
+  .btn:disabled { opacity: .5; cursor: default; }
+
+  .toast { margin-bottom: 10px; padding: 7px 10px; border-radius: 9px; font-size: 12px; font-weight: 500;
+    background: color-mix(in srgb, var(--emerald) 14%, var(--bg)); color: var(--emerald);
+    border: 1px solid color-mix(in srgb, var(--emerald) 35%, transparent); }
+  .toast.err { background: color-mix(in srgb, var(--red) 12%, var(--bg)); color: var(--red);
+    border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+
+  /* Run header */
+  .run-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .run-title { font-weight: 700; font-size: 14px; margin: 0; }
+  .run-sub { color: var(--muted); font-size: 11.5px; margin-top: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  /* Stage canvas */
+  .stage { position: relative; margin-top: 10px; padding: 48px 12px 14px; border-radius: 14px;
+    border: 1px solid var(--border); overflow: hidden; }
+  .stage.theme-studio {
+    background:
+      radial-gradient(ellipse 60% 55% at 50% 0%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 72%),
+      var(--bg-elev);
+  }
+  .stage.theme-arena {
+    background:
+      radial-gradient(ellipse 45% 55% at 22% 0%, rgba(244, 63, 94, .16) 0%, transparent 70%),
+      radial-gradient(ellipse 45% 55% at 78% 0%, rgba(245, 158, 11, .16) 0%, transparent 70%),
+      var(--bg-elev);
+  }
+  .stage.theme-lab {
+    background:
+      radial-gradient(ellipse 55% 55% at 50% 0%, rgba(14, 165, 233, .16) 0%, transparent 72%),
+      linear-gradient(180deg, transparent 74%, rgba(16, 185, 129, .06) 100%),
+      var(--bg-elev);
+  }
+  .stage.theme-minimal { background: var(--bg-elev); }
+
+  .handoff-bar { position: absolute; top: 9px; left: 50%; transform: translateX(-50%); z-index: 4;
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600; color: var(--accent); background: var(--bg);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    box-shadow: 0 2px 6px rgba(0,0,0,.07); animation: pulse-soft 1.8s ease-in-out infinite; white-space: nowrap; }
+  @keyframes pulse-soft { 0%, 100% { opacity: 1; } 50% { opacity: .72; } }
+
+  .squad { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: center; gap: 44px 6px; position: relative; z-index: 2; }
+  .connector { align-self: center; color: var(--muted); opacity: .45; font-size: 13px; margin-top: 8px; user-select: none; }
+  .connector.lit { color: var(--accent); opacity: 1; font-weight: 700; }
+
+  .bot { position: relative; width: 108px; display: flex; flex-direction: column; align-items: center;
+    text-align: center; padding: 8px 6px; border-radius: 12px; border: 1px solid transparent;
+    cursor: pointer; transition: transform .2s, border-color .2s, background .2s, box-shadow .2s; }
+  .bot:hover { background: var(--soft); }
+  .bot.selected { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: var(--accent-soft); }
+  .bot.running { transform: translateY(-7px); border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: color-mix(in srgb, var(--accent) 11%, transparent);
+    box-shadow: 0 8px 18px -10px color-mix(in srgb, var(--accent) 65%, transparent); }
+  .bot.waiting { border-color: color-mix(in srgb, var(--amber) 60%, transparent);
+    background: color-mix(in srgb, var(--amber) 9%, transparent); }
+  .bot.failed { border-color: color-mix(in srgb, var(--red) 55%, transparent); }
+  .bot.skipped { opacity: .45; }
+
+  .sprite { position: relative; height: 58px; display: flex; align-items: flex-end; justify-content: center; }
+  .badge { position: absolute; top: -2px; right: -8px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px;
+    color: #fff; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+  .bot-name { margin-top: 5px; width: 100%; font-size: 11.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-role { width: 100%; font-size: 9.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-state { margin-top: 2px; font-size: 9.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+  .bot.running .bot-state { color: var(--accent); }
+  .bot.done .bot-state { color: var(--emerald); }
+  .bot.waiting .bot-state { color: var(--amber); }
+  .bot.failed .bot-state { color: var(--red); }
+
+  .bubble { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); z-index: 5;
+    max-width: 152px; min-width: 78px; width: max-content; padding: 4px 8px; border-radius: 10px;
+    font-size: 10.5px; line-height: 1.3; background: var(--bg); color: var(--fg);
+    border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
+    box-shadow: 0 3px 10px rgba(0,0,0,.09); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .bubble.done-bubble { border-color: var(--border); color: var(--muted); opacity: .92; }
+  .dots { display: inline-flex; gap: 2px; margin-left: 3px; vertical-align: middle; }
+  .dots i { width: 4px; height: 4px; border-radius: 999px; background: currentColor; animation: dot 1.2s infinite; }
+  .dots i:nth-child(2) { animation-delay: .15s; }
+  .dots i:nth-child(3) { animation-delay: .3s; }
+  @keyframes dot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
+  .bob { animation: bob .85s steps(2) infinite; }
+  @keyframes bob { 50% { transform: translateY(-1.5px); } }
+
+  .floor { margin: 10px 8px 0; height: 2px; border-radius: 999px;
+    background: linear-gradient(90deg, transparent, var(--border), transparent); }
+
+  /* Loop bar */
+  .loop-bar { margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 6px 10px; border-radius: 10px; background: var(--soft); font-size: 11.5px; }
+  .scores { display: flex; gap: 5px; flex-wrap: wrap; }
+  .score-chip { padding: 1px 7px; border-radius: 999px; font-weight: 600; font-size: 11px; border: 1px solid var(--border); background: var(--bg); }
+  .score-chip.best { color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 55%, transparent); }
+
+  /* Panels */
+  .panel { margin-top: 10px; border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; background: var(--bg); }
+  .panel h4 { margin: 0 0 7px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+    display: flex; align-items: center; justify-content: space-between; }
+  .approval { border-color: color-mix(in srgb, var(--amber) 60%, transparent); background: color-mix(in srgb, var(--amber) 6%, var(--bg)); }
+  .approval-preview { font-size: 12px; white-space: pre-wrap; max-height: 150px; overflow: auto;
+    padding: 8px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); margin-bottom: 8px; }
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .inspector-body { font-size: 12.5px; white-space: pre-wrap; max-height: 240px; overflow: auto;
+    padding: 8px 10px; border-radius: 8px; background: var(--bg-elev); border: 1px solid var(--border); }
+
+  .feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .feed li { font-size: 12px; display: flex; gap: 6px; align-items: baseline; }
+  .feed .who { font-weight: 600; white-space: nowrap; }
+  .feed .tag { font-size: 10px; color: var(--muted); }
+
+  /* Empty / Quick launch */
+  .empty-box { text-align: center; padding: 20px 14px; border: 1px dashed var(--border); border-radius: 12px; background: var(--bg-elev); }
+  .team-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; margin-top: 12px; text-align: left; }
+  .team-card { border: 1px solid var(--border); border-radius: 11px; padding: 10px; background: var(--bg);
+    display: flex; flex-direction: column; gap: 5px; transition: border-color .15s; }
+  .team-card:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .team-card .tc-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 700; font-size: 12.5px; }
+  .team-card .tc-desc { font-size: 11.5px; color: var(--muted); flex: 1; }
+  .mini-squad { display: flex; align-items: center; gap: 3px; margin: 2px 0; }
+
+  /* Studio */
+  .studio-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--fg); font: inherit; font-size: 11.5px;
+    font-weight: 600; cursor: pointer; }
+  .chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-bottom: 8px; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 11px; font-weight: 600; color: var(--muted); }
+  input[type="text"], input[type="number"], select, textarea {
+    width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg);
+    padding: 6px 8px; font: inherit; font-size: 12px;
+  }
+  textarea { resize: vertical; min-height: 58px; line-height: 1.4; }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+
+  .agent-editor { border: 1px solid var(--border); border-radius: 11px; padding: 10px; margin-bottom: 8px; background: var(--bg-elev); }
+  .ae-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .ae-preview { width: 54px; height: 54px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .ae-meta { flex: 1; min-width: 0; }
+  .ae-actions { display: flex; gap: 4px; }
+
+  .picker-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .picker-label { font-size: 10.5px; font-weight: 600; color: var(--muted); min-width: 52px; }
+  .swatch { width: 18px; height: 18px; border-radius: 999px; border: 2px solid transparent; cursor: pointer; padding: 0; }
+  .swatch.active { border-color: var(--fg); transform: scale(1.12); }
+  .opt-pill { border: 1px solid var(--border); background: var(--bg); color: var(--muted); font: inherit; font-size: 10.5px;
+    padding: 2px 7px; border-radius: 6px; cursor: pointer; }
+  .opt-pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .checks { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; font-size: 11.5px; }
+  .checks label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+
+  .mode-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px; margin: 8px 0; }
+  .mode-card { border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; background: var(--bg-elev); cursor: pointer; text-align: left; }
+  .mode-card.active { border-color: var(--accent); background: var(--accent-soft); }
+  .mode-card strong { display: block; font-size: 12.5px; margin-bottom: 2px; }
+  .mode-card span { font-size: 11px; color: var(--muted); }
+
+  .history-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px;
+    border-radius: 8px; border: 1px solid var(--border); margin-bottom: 5px; cursor: pointer; background: var(--bg-elev); }
+  .history-item:hover { border-color: var(--accent); }
+  .history-item .ht { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .history-item .hs { font-size: 11px; color: var(--muted); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bob, .dots i, .handoff-bar { animation: none; }
+    .bot { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app"></div>
+<script>
+(() => {
+  "use strict";
+
+  const POLL_MS = 900;
+  const COLORS = ["violet","sky","amber","emerald","rose","indigo","teal","coral","gold","slate"];
+  const HEADS = ["antenna","dual","cap","crown","visor","cat","halo","horns"];
+  const ACCS = ["none","lens","pen","chart","book","spark","shield","terminal"];
+  const PAL = {
+    violet: ["#8b5cf6","#5b21b6","#c4b5fd","#38bdf8"],
+    sky:    ["#0ea5e9","#0369a1","#7dd3fc","#38bdf8"],
+    amber:  ["#f59e0b","#b45309","#fde68a","#fbbf24"],
+    emerald:["#10b981","#047857","#6ee7b7","#34d399"],
+    rose:   ["#f43f5e","#be123c","#fda4af","#fb7185"],
+    indigo: ["#6366f1","#3730a3","#a5b4fc","#818cf8"],
+    teal:   ["#14b8a6","#0f766e","#5eead4","#2dd4bf"],
+    coral:  ["#fb7185","#be123c","#fecdd3","#fda4af"],
+    gold:   ["#eab308","#a16207","#fef08a","#fde047"],
+    slate:  ["#64748b","#334155","#cbd5e1","#38bdf8"],
+  };
+
+  const I18N = {
+    vi: {
+      tab_stage: "🎭 Sân khấu",
+      tab_studio: "✨ Studio",
+      tab_settings: "⚙️ Cài đặt",
+      waiting_solomon: "Đang kết nối Solomon…",
+      no_run_title: "Sân khấu Solomon sẵn sàng",
+      no_run_sub: "Chọn một đội agent bên dưới để triệu tập ngay trong Claude, hoặc sang tab Studio để tự chế đội hình theo ý bạn.",
+      summon_now: "Triệu tập ngay",
+      open_studio_btn: "Tuỳ biến đội hình",
+      status: {
+        pending: "Đang chờ", running: "Đang làm", waiting: "Chờ duyệt",
+        waiting_approval: "Chờ bạn duyệt", done: "Xong", skipped: "Bỏ qua",
+        failed: "Lỗi", completed: "Hoàn tất", cancelled: "Đã dừng"
+      },
+      mode: {
+        pipeline: "Tuần tự (Pipeline)",
+        debate: "Hội đồng Tranh biện",
+        critic_loop: "Vòng lặp Chấm điểm",
+        auto_router: "Điều phối Thông minh"
+      },
+      approval_title: "Chờ bạn duyệt bước",
+      approve_btn: "✓ Duyệt & Tiếp tục",
+      revise_btn: "↻ Yêu cầu sửa",
+      reject_btn: "✕ Dừng phiên",
+      feedback_ph: "Góp ý thêm hoặc hướng dẫn sửa (tuỳ chọn)…",
+      feed_title: "Diễn biến sân khấu",
+      inspector_hint: "Bấm vào một pixel bot bất kỳ trên sân khấu để xem đầy đủ nội dung nó vừa làm.",
+      new_team: "+ Đội mới",
+      duplicate: "Nhân bản",
+      delete_team: "Xoá đội",
+      reset_preset: "Khôi phục gốc",
+      set_default: "★ Đặt làm mặc định",
+      is_default: "★ Đội mặc định",
+      save_team: "Lưu đội hình",
+      try_team: "Chạy thử trên Claude ↗",
+      add_agent: "+ Thêm Agent",
+      team_name: "Tên đội hình",
+      team_icon: "Biểu tượng",
+      team_mode: "Chế độ điều phối",
+      stage_theme: "Phông sân khấu",
+      team_desc: "Mô tả ngắn",
+      max_rounds: "Số vòng tối đa",
+      target_score: "Điểm mục tiêu (0–10)",
+      debate_rounds: "Số vòng tranh biện",
+      agent_name: "Tên Agent",
+      agent_role: "Vai trò",
+      agent_prompt: "System Prompt / Cá tính & Nhiệm vụ",
+      approval_after: "Dừng chờ tôi duyệt sau bước này",
+      is_critic: "Giám khảo chấm điểm",
+      is_synth: "Chủ toạ tổng hợp",
+      color: "Màu",
+      head: "Mũ/Đầu",
+      acc: "Phụ kiện",
+      auto_mode_title: "Chế độ tự động hiện sân khấu khi hỏi đáp",
+      auto_smart: "Thông minh (Khuyên dùng)",
+      auto_smart_desc: "Tự lên sân khấu cho câu hỏi phân tích, viết, code, tranh biện; bỏ qua câu chào ngắn.",
+      auto_always: "Luôn bật",
+      auto_always_desc: "Gần như mọi câu hỏi đều triệu tập đội agent mặc định lên sân khấu.",
+      auto_manual: "Thủ công",
+      auto_manual_desc: "Chỉ bật sân khấu khi bạn gọi tên Solomon / đội agent hoặc dùng slash prompt.",
+      default_team_label: "Đội hình mặc định",
+      language_label: "Ngôn ngữ giao diện",
+      recent_runs: "Các phiên gần đây",
+      export_json: "Chép JSON",
+      import_json: "Nhập JSON",
+      saved_ok: "Đã lưu đội hình vào ~/.solomon!",
+      settings_ok: "Đã lưu cài đặt Solomon!",
+    },
+    en: {
+      tab_stage: "🎭 Stage",
+      tab_studio: "✨ Studio",
+      tab_settings: "⚙️ Settings",
+      waiting_solomon: "Connecting to Solomon…",
+      no_run_title: "Solomon Stage is ready",
+      no_run_sub: "Pick any squad below to summon right inside Claude, or open Studio to craft your own multi-agent team.",
+      summon_now: "Summon now",
+      open_studio_btn: "Customize team",
+      status: {
+        pending: "Pending", running: "Working", waiting: "Approval",
+        waiting_approval: "Awaiting approval", done: "Done", skipped: "Skipped",
+        failed: "Failed", completed: "Completed", cancelled: "Stopped"
+      },
+      mode: {
+        pipeline: "Sequential Pipeline",
+        debate: "Debate Council",
+        critic_loop: "Critic–Refiner Loop",
+        auto_router: "Smart Auto-Router"
+      },
+      approval_title: "Approval needed after",
+      approve_btn: "✓ Approve & Continue",
+      revise_btn: "↻ Request Revision",
+      reject_btn: "✕ Stop Run",
+      feedback_ph: "Optional feedback or revision instructions…",
+      feed_title: "Live Stage Feed",
+      inspector_hint: "Click any pixel bot on stage to inspect its full contribution.",
+      new_team: "+ New Team",
+      duplicate: "Duplicate",
+      delete_team: "Delete",
+      reset_preset: "Reset default",
+      set_default: "★ Set Default",
+      is_default: "★ Default Team",
+      save_team: "Save Team",
+      try_team: "Run in Claude ↗",
+      add_agent: "+ Add Agent",
+      team_name: "Team Name",
+      team_icon: "Icon",
+      team_mode: "Orchestration Mode",
+      stage_theme: "Stage Backdrop",
+      team_desc: "Short Description",
+      max_rounds: "Max Rounds",
+      target_score: "Target Score (0–10)",
+      debate_rounds: "Debate Rounds",
+      agent_name: "Agent Name",
+      agent_role: "Role",
+      agent_prompt: "System Prompt / Persona & Instructions",
+      approval_after: "Pause for my approval after this step",
+      is_critic: "Scoring Critic",
+      is_synth: "Final Synthesizer",
+      color: "Color",
+      head: "Head",
+      acc: "Item",
+      auto_mode_title: "Auto-Stage Trigger Mode",
+      auto_smart: "Smart (Recommended)",
+      auto_smart_desc: "Auto-summon for deep analysis, writing, coding, planning; skip trivial greetings.",
+      auto_always: "Always On",
+      auto_always_desc: "Summon the default squad for almost every question.",
+      auto_manual: "Manual Only",
+      auto_manual_desc: "Only summon when you ask for Solomon or invoke a prompt.",
+      default_team_label: "Default Team",
+      language_label: "Interface Language",
+      recent_runs: "Recent Runs",
+      export_json: "Copy JSON",
+      import_json: "Import JSON",
+      saved_ok: "Team saved to ~/.solomon!",
+      settings_ok: "Settings updated!",
+    }
+  };
+
+  // ------------------------------------------------------------ MCP Apps bridge
+  let nextId = 1;
+  const pending = new Map();
+  const send = (msg) => window.parent.postMessage(msg, "*");
+  const request = (method, params) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    send({ jsonrpc: "2.0", id, method, params });
+    setTimeout(() => { if (pending.delete(id)) reject(new Error("timeout: " + method)); }, 25000);
+  });
+  const notify = (method, params) => send({ jsonrpc: "2.0", method, params });
+
+  function applyContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme) document.documentElement.dataset.theme = ctx.theme;
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars) for (const [k, v] of Object.entries(vars)) if (v) document.documentElement.style.setProperty(k, v);
+  }
+  if (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) {
+    document.documentElement.dataset.theme = "dark";
+  }
+
+  new ResizeObserver(() => {
+    const el = document.documentElement;
+    notify("ui/notifications/size-changed", { width: el.scrollWidth, height: el.scrollHeight });
+  }).observe(document.body);
+
+  // ------------------------------------------------------------ State
+  let payload = null;
+  let activeTab = "stage";
+  let activeRunId = null;
+  let selectedAgentId = null;
+  let studioDraft = null;
+  let studioSelectedId = null;
+  let approvalFeedback = "";
+  let importOpen = false;
+  let importText = "";
+  let toast = null; // { text, err }
+  let busy = false;
+  let pollTimer = null;
+
+  const lang = () => (payload && payload.settings && payload.settings.language === "en") ? "en" : "vi";
+  const tr = (k) => (I18N[lang()] || I18N.vi)[k] || k;
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+
+  function showToast(text, err = false) {
+    toast = { text, err };
+    render();
+    setTimeout(() => { if (toast && toast.text === text) { toast = null; render(); } }, 3500);
+  }
+
+  function applyPayload(data, { switchTab = false } = {}) {
+    if (!data || typeof data !== "object") return;
+    payload = data;
+    if (data.run && data.run.run_id) activeRunId = data.run.run_id;
+    if (switchTab && data.view) activeTab = data.view;
+    if (data.focus_team_id && data.teams) {
+      const found = data.teams.find((t) => t.id === data.focus_team_id);
+      if (found) selectStudioTeam(found.id);
+    } else if (!studioDraft && data.teams && data.teams.length) {
+      const defId = (data.settings && data.settings.default_team) || data.teams[0].id;
+      const found = data.teams.find((t) => t.id === defId) || data.teams[0];
+      studioSelectedId = found.id;
+      studioDraft = JSON.parse(JSON.stringify(found));
+    }
+    render();
+    schedulePoll();
+  }
+
+  function selectStudioTeam(teamId) {
+    const t = (payload && payload.teams || []).find((x) => x.id === teamId);
+    if (!t) return;
+    studioSelectedId = t.id;
+    studioDraft = JSON.parse(JSON.stringify(t));
+    importOpen = false;
+  }
+
+  function stopPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
+  function schedulePoll() {
+    stopPoll();
+    const run = payload && payload.run;
+    if (activeTab !== "stage") return;
+    if (!run || (run.status !== "running" && run.status !== "waiting_approval")) return;
+    pollTimer = setTimeout(pollOnce, POLL_MS);
+  }
+
+  async function pollOnce() {
+    if (activeTab !== "stage") return;
+    try {
+      const res = await request("tools/call", {
+        name: "get_stage_state",
+        arguments: activeRunId ? { run_id: activeRunId, tab: "stage" } : { tab: "stage" },
+      });
+      if (res && res.structuredContent && activeTab === "stage") {
+        payload = res.structuredContent;
+        render();
+      }
+    } catch { /* host busy */ }
+    schedulePoll();
+  }
+
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== window.parent) return;
+    const m = ev.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.id !== undefined && !m.method) {
+      const p = pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      m.error ? p.reject(new Error(m.error.message || "error")) : p.resolve(m.result);
+      return;
+    }
+    switch (m.method) {
+      case "ui/notifications/tool-result": {
+        const sc = m.params && m.params.structuredContent;
+        if (sc && (sc.teams || sc.run)) applyPayload(sc, { switchTab: true });
+        break;
+      }
+      case "ui/notifications/host-context-changed":
+        applyContext(m.params || {});
+        break;
+      case "ui/resource-teardown":
+        stopPoll();
+        if (m.id !== undefined) send({ jsonrpc: "2.0", id: m.id, result: {} });
+        break;
+      default:
+        if (m.id !== undefined) send({ jsonrpc: "2.0", id: m.id, result: {} });
+    }
+  });
+
+  // ------------------------------------------------------------ Pixel Bot SVG
+  const rect = (x, y, w, h, f) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}"/>`;
+
+  function botSvg(bot, mood, size = 48) {
+    const a = bot || { color: "violet", head: "antenna", accessory: "none" };
+    const [main, dark, glow, eye0] = PAL[a.color] || PAL.violet;
+    const eye = mood === "failed" ? "#f87171" : mood === "done" ? "#34d399" : mood === "waiting" ? "#fbbf24" : eye0;
+    const run = mood === "running";
+    const lit = run ? "#fde047" : glow;
+    let g = "";
+
+    const heads = {
+      antenna: rect(7, 1, 2, 1, lit) + rect(7, 2, 2, 1, dark),
+      dual: rect(5, 1, 1, 1, lit) + rect(5, 2, 1, 1, dark) + rect(10, 1, 1, 1, lit) + rect(10, 2, 1, 1, dark),
+      cap: rect(5, 1, 6, 1, main) + rect(3, 2, 10, 1, dark) + rect(12, 3, 1, 2, "#fbbf24"),
+      crown: rect(5, 1, 1, 1, "#fbbf24") + rect(7, 1, 2, 1, "#fde047") + rect(10, 1, 1, 1, "#fbbf24") + rect(5, 2, 6, 1, "#f59e0b"),
+      visor: rect(4, 2, 8, 1, dark) + rect(6, 2, 4, 1, glow),
+      cat: rect(3, 1, 2, 1, main) + rect(3, 2, 3, 1, main) + rect(4, 2, 1, 1, glow) + rect(11, 1, 2, 1, main) + rect(10, 2, 3, 1, main) + rect(11, 2, 1, 1, glow),
+      halo: rect(5, 0, 6, 1, "#fde047") + rect(4, 1, 1, 1, "#f59e0b") + rect(11, 1, 1, 1, "#f59e0b"),
+      horns: rect(3, 0, 1, 2, "#f97316") + rect(4, 2, 1, 1, "#dc2626") + rect(12, 0, 1, 2, "#f97316") + rect(11, 2, 1, 1, "#dc2626"),
+    };
+    g += heads[a.head] || "";
+    g += rect(3, 3, 10, 7, main) + rect(4, 3, 3, 1, glow) + rect(4, 4, 8, 5, "#0f172a")
+      + rect(2, 5, 1, 3, dark) + rect(13, 5, 1, 3, dark);
+
+    if (mood === "pending" || mood === "skipped") {
+      g += rect(5, 7, 2, 1, "#94a3b8") + rect(9, 7, 2, 1, "#94a3b8");
+    } else if (mood === "done") {
+      g += rect(5, 6, 2, 1, eye) + rect(4, 7, 1, 1, eye) + rect(7, 7, 1, 1, eye)
+        + rect(9, 6, 2, 1, eye) + rect(8, 7, 1, 1, eye) + rect(11, 7, 1, 1, eye);
+    } else if (mood === "failed") {
+      for (const [x, y] of [[5,5],[7,5],[6,6],[5,7],[7,7],[9,5],[11,5],[10,6],[9,7],[11,7]]) g += rect(x, y, 1, 1, eye);
+    } else if (mood === "waiting") {
+      g += rect(5, 6, 2, 2, eye) + rect(9, 6, 2, 2, eye)
+        + rect(13, 0, 2, 1, "#f59e0b") + rect(14, 1, 1, 1, "#f59e0b")
+        + rect(13, 2, 1, 1, "#f59e0b") + rect(13, 4, 1, 1, "#f59e0b");
+    } else {
+      g += rect(5, 6, 2, 2, eye) + rect(5, 6, 1, 1, "#fff")
+        + rect(9, 6, 2, 2, eye) + rect(9, 6, 1, 1, "#fff");
+    }
+
+    g += rect(4, 10, 8, 4, dark) + rect(5, 10, 6, 3, main) + rect(7, 11, 2, 1, lit)
+      + rect(2, 10, 2, 2, dark) + rect(12, 10, 2, 2, dark)
+      + rect(5, 14, 2, 1, "#334155") + rect(9, 14, 2, 1, "#334155");
+
+    const accs = {
+      lens: rect(13, 9, 2, 2, "#bae6fd") + rect(13, 9, 1, 1, "#fff") + rect(14, 11, 1, 2, dark),
+      pen: rect(14, 7, 1, 2, glow) + rect(13, 9, 1, 3, "#fbbf24") + rect(13, 12, 1, 1, "#0f172a"),
+      chart: rect(13, 9, 3, 3, "#0f172a") + rect(13, 11, 1, 1, "#34d399") + rect(14, 10, 1, 2, "#38bdf8") + rect(15, 9, 1, 3, "#a78bfa"),
+      book: rect(13, 9, 3, 3, "#fef3c7") + rect(13, 9, 1, 3, dark) + rect(14, 10, 2, 1, "#cbd5e1"),
+      spark: rect(14, 8, 1, 3, "#fde047") + rect(13, 9, 3, 1, "#fde047") + rect(14, 9, 1, 1, "#fff"),
+      shield: rect(13, 9, 3, 2, "#38bdf8") + rect(14, 11, 1, 2, "#0284c7") + rect(14, 9, 1, 1, "#fff"),
+      terminal: rect(13, 9, 3, 3, "#0f172a") + rect(13, 9, 3, 1, "#334155") + rect(14, 11, 1, 1, "#34d399"),
+    };
+    g += accs[a.accessory] || "";
+    const shadow = `<rect x="4" y="15" width="8" height="1" fill="#0f172a" opacity="0.24"/>`;
+    return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true" style="overflow:visible${mood === "skipped" ? ";opacity:.5" : ""}">${shadow}<g class="${run ? "bob" : ""}">${g}</g></svg>`;
+  }
+
+  // ------------------------------------------------------------ Render helpers
+  function renderTopBar() {
+    const modeLabel = payload && payload.settings ? payload.settings.auto_mode : "smart";
+    return `<div class="topbar">
+      <div class="brand">
+        <span>🎭 Solomon</span>
+        <span class="brand-badge">${esc(modeLabel)}</span>
+      </div>
+      <div class="tabs">
+        <button class="tab ${activeTab === "stage" ? "active" : ""}" data-tab="stage">${tr("tab_stage")}</button>
+        <button class="tab ${activeTab === "studio" ? "active" : ""}" data-tab="studio">${tr("tab_studio")}</button>
+        <button class="tab ${activeTab === "settings" ? "active" : ""}" data-tab="settings">${tr("tab_settings")}</button>
+      </div>
+    </div>`;
+  }
+
+  function renderStageTab() {
+    const run = payload && payload.run;
+    const teams = (payload && payload.teams) || [];
+    if (!run) {
+      const cards = teams.map((t) => {
+        const bots = t.agents.slice(0, 4).map((a) => botSvg(a.bot, "running", 26)).join("");
+        return `<div class="team-card">
+          <div class="tc-head"><span>${esc(t.icon)} ${esc(t.name)}</span><span class="pill mode">${esc(t.agents.length)}</span></div>
+          <div class="mini-squad">${bots}</div>
+          <div class="tc-desc">${esc(t.description)}</div>
+          <div class="row" style="margin-top:4px">
+            <button class="btn primary sm" data-summon-team="${esc(t.id)}">${tr("summon_now")}</button>
+            <button class="btn sm" data-edit-team="${esc(t.id)}">${tr("open_studio_btn")}</button>
+          </div>
+        </div>`;
+      }).join("");
+      return `<div class="empty-box">
+        <div style="font-size:15px;font-weight:700">${tr("no_run_title")}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">${tr("no_run_sub")}</div>
+        <div class="team-grid">${cards}</div>
+      </div>`;
+    }
+
+    const stMap = tr("status");
+    const modeMap = tr("mode");
+    const team = run.team;
+    const theme = team.stage_theme || "studio";
+    const isRunning = run.status === "running";
+
+    let html = `<div class="run-head">
+      <div style="min-width:0;flex:1">
+        <h3 class="run-title">${esc(team.icon)} ${esc(run.title)}</h3>
+        <div class="run-sub">
+          <span>${esc(team.name)}</span>
+          <span class="pill mode">${esc(modeMap[team.mode] || team.mode)}</span>
+          <span>${run.cursor + (run.status === "completed" ? 0 : 1)}/${run.total_steps}</span>
+        </div>
+      </div>
+      <div class="row">
+        <span class="pill ${esc(run.status)}">${esc(stMap[run.status] || run.status)}${isRunning ? '<span class="dots"><i></i><i></i><i></i></span>' : ""}</span>
+        <button class="btn sm" data-edit-team="${esc(team.id)}">✎ Studio</button>
+      </div>
+    </div>`;
+
+    html += `<div class="stage theme-${esc(theme)}">`;
+    if (run.handoff && isRunning) {
+      html += `<div class="handoff-bar">⚡ ${esc(run.handoff.label)}</div>`;
+    }
+    html += `<div class="squad">`;
+
+    team.agents.forEach((agent, idx) => {
+      const st = (run.agent_states && run.agent_states[agent.id]) || { status: "pending" };
+      const status = st.status || "pending";
+      const isSel = selectedAgentId === agent.id;
+      let bubble = "";
+      if (status === "running") {
+        bubble = `<span class="bubble">${esc(st.speech || "…")}<span class="dots"><i></i><i></i><i></i></span></span>`;
+      } else if (st.speech && (status === "done" || status === "waiting")) {
+        bubble = `<span class="bubble done-bubble">${esc(st.speech)}</span>`;
+      }
+      let badge = "";
+      if (st.score !== null && st.score !== undefined) {
+        badge = `<span class="badge" style="background:#f59e0b">${esc(st.score)}</span>`;
+      } else if (status === "done") {
+        badge = `<span class="badge" style="background:#10b981">✓</span>`;
+      } else if (status === "waiting") {
+        badge = `<span class="badge" style="background:#f59e0b">?</span>`;
+      } else if (status === "failed") {
+        badge = `<span class="badge" style="background:#ef4444">!</span>`;
+      } else if (status === "skipped") {
+        badge = `<span class="badge" style="background:#64748b">—</span>`;
+      }
+      const roundLabel = st.round > 1 ? `#${st.round} · ` : "";
+      html += `<div class="bot ${esc(status)} ${isSel ? "selected" : ""}" data-select-agent="${esc(agent.id)}" title="${esc(agent.name)} — ${esc(agent.role)}">
+        ${bubble}
+        <div class="sprite">${botSvg(agent.bot, status, status === "running" ? 54 : 46)}${badge}</div>
+        <span class="bot-name">${esc(agent.name)}</span>
+        <span class="bot-role">${esc(agent.role)}</span>
+        <span class="bot-state">${roundLabel}${esc(stMap[status] || status)}</span>
+      </div>`;
+      if (idx < team.agents.length - 1) {
+        const lit = run.handoff && run.handoff.from === agent.id;
+        html += `<span class="connector ${lit ? "lit" : ""}">›</span>`;
+      }
+    });
+
+    html += `</div><div class="floor"></div></div>`;
+
+    if (team.mode === "critic_loop" && run.loop) {
+      const chips = (run.loop.scores || []).map((sc) =>
+        `<span class="score-chip ${sc.round === run.loop.best_round ? "best" : ""}">#${sc.round}: ${sc.score}/10</span>`
+      ).join("");
+      html += `<div class="loop-bar">
+        <span>🔁 ${lang() === "vi" ? "Vòng" : "Round"} <strong>${run.loop.round}/${run.loop.max_rounds}</strong> · ${lang() === "vi" ? "Mục tiêu" : "Target"} ≥ <strong>${run.loop.target_score}/10</strong></span>
+        <div class="scores">${chips || `<span style="color:var(--muted)">—</span>`}</div>
+      </div>`;
+    }
+
+    if (run.status === "waiting_approval" && run.pending_approval) {
+      const pa = run.pending_approval;
+      html += `<div class="panel approval">
+        <h4>⏳ ${tr("approval_title")}: ${esc(pa.agent_name)}</h4>
+        <div class="approval-preview">${esc(pa.output_preview || pa.summary)}</div>
+        <div class="field" style="margin-bottom:8px">
+          <input type="text" id="approval-feedback" value="${esc(approvalFeedback)}" placeholder="${esc(tr("feedback_ph"))}">
+        </div>
+        <div class="row">
+          <button class="btn emerald" data-approve="approve" ${busy ? "disabled" : ""}>${tr("approve_btn")}</button>
+          <button class="btn primary" data-approve="revise" ${busy ? "disabled" : ""}>${tr("revise_btn")}</button>
+          <button class="btn danger" data-approve="reject" ${busy ? "disabled" : ""}>${tr("reject_btn")}</button>
+        </div>
+      </div>`;
+    }
+
+    if (selectedAgentId) {
+      const ag = team.agents.find((a) => a.id === selectedAgentId);
+      const turns = (run.history || []).filter((h) => h.agent_id === selectedAgentId);
+      if (ag) {
+        const body = turns.length
+          ? turns.map((h) => `[#${h.round} · ${h.phase}${h.score != null ? ` · ${h.score}/10` : ""}]\n${h.output}`).join("\n\n──────────\n\n")
+          : (lang() === "vi" ? "(Agent này chưa nộp kết quả)" : "(No output submitted yet)");
+        html += `<div class="panel">
+          <h4><span>${esc(ag.name)} — ${esc(ag.role)}</span><button class="btn ghost sm" data-close-inspector="1">✕</button></h4>
+          <div class="inspector-body">${esc(body)}</div>
+        </div>`;
+      }
+    } else {
+      html += `<div style="margin-top:6px;font-size:11px;color:var(--muted);text-align:center">${tr("inspector_hint")}</div>`;
+    }
+
+    if (run.feed && run.feed.length) {
+      const items = run.feed.slice(-8).reverse().map((f) =>
+        `<li>${f.agent_name ? `<span class="who">${esc(f.agent_name)}:</span>` : ""}<span>${esc(f.text)}</span></li>`
+      ).join("");
+      html += `<div class="panel"><h4>${tr("feed_title")}</h4><ul class="feed">${items}</ul></div>`;
+    }
+
+    return html;
+  }
+
+  function renderStudioTab() {
+    const teams = (payload && payload.teams) || [];
+    const settings = (payload && payload.settings) || {};
+    if (!studioDraft && teams.length) {
+      studioSelectedId = teams[0].id;
+      studioDraft = JSON.parse(JSON.stringify(teams[0]));
+    }
+    const d = studioDraft;
+    if (!d) return `<div class="empty-box">${tr("waiting_solomon")}</div>`;
+
+    const isDefault = settings.default_team === d.id;
+    const teamChips = teams.map((t) =>
+      `<button class="chip ${t.id === studioSelectedId ? "active" : ""}" data-studio-pick="${esc(t.id)}">${esc(t.icon)} ${esc(t.name)}${settings.default_team === t.id ? " ★" : ""}</button>`
+    ).join("");
+
+    let html = `<div class="studio-bar">
+      ${teamChips}
+      <button class="btn primary sm" data-studio-new="1">${tr("new_team")}</button>
+      <button class="btn sm" data-studio-toggle-import="1">${tr("import_json")}</button>
+    </div>`;
+
+    if (importOpen) {
+      html += `<div class="panel" style="margin-bottom:10px">
+        <h4>${tr("import_json")}</h4>
+        <textarea id="import-json-input" placeholder='{"name":"My Team","mode":"pipeline","agents":[...]}'>${esc(importText)}</textarea>
+        <div class="row" style="margin-top:6px">
+          <button class="btn primary sm" data-studio-do-import="1">${tr("save_team")}</button>
+          <button class="btn sm" data-studio-toggle-import="1">✕</button>
+        </div>
+      </div>`;
+    }
+
+    html += `<div class="panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div class="row">
+          <button class="btn primary sm" data-studio-save="1" ${busy ? "disabled" : ""}>💾 ${tr("save_team")}</button>
+          <button class="btn sm" data-summon-team="${esc(d.id)}">${tr("try_team")}</button>
+          <button class="btn sm" data-studio-default="${esc(d.id)}" ${isDefault ? "disabled" : ""}>${isDefault ? tr("is_default") : tr("set_default")}</button>
+        </div>
+        <div class="row">
+          <button class="btn sm" data-studio-dup="${esc(d.id)}">${tr("duplicate")}</button>
+          <button class="btn sm" data-studio-export="1">${tr("export_json")}</button>
+          ${(!d.builtin || d.customized) ? `<button class="btn danger sm" data-studio-del="${esc(d.id)}">${d.builtin ? tr("reset_preset") : tr("delete_team")}</button>` : ""}
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <div class="field"><label>${tr("team_name")}</label><input type="text" data-team-field="name" value="${esc(d.name)}"></div>
+        <div class="field" style="max-width:95px"><label>${tr("team_icon")}</label><input type="text" data-team-field="icon" value="${esc(d.icon || "🎭")}"></div>
+        <div class="field"><label>${tr("team_mode")}</label>
+          <select data-team-field="mode">
+            ${["pipeline","debate","critic_loop","auto_router"].map((m) => `<option value="${m}" ${d.mode === m ? "selected" : ""}>${esc(tr("mode")[m])}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field"><label>${tr("stage_theme")}</label>
+          <select data-team-field="stage_theme">
+            ${["studio","arena","lab","minimal"].map((th) => `<option value="${th}" ${(d.stage_theme || "studio") === th ? "selected" : ""}>${th}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:8px">
+        <label>${tr("team_desc")}</label>
+        <input type="text" data-team-field="description" value="${esc(d.description || "")}">
+      </div>`;
+
+    if (d.mode === "critic_loop") {
+      html += `<div class="form-grid">
+        <div class="field"><label>${tr("max_rounds")}</label><input type="number" min="1" max="5" data-loop-field="max_rounds" value="${esc(d.loop?.max_rounds ?? 3)}"></div>
+        <div class="field"><label>${tr("target_score")}</label><input type="number" min="1" max="10" step="0.5" data-loop-field="target_score" value="${esc(d.loop?.target_score ?? 8.5)}"></div>
+      </div>`;
+    } else if (d.mode === "debate") {
+      html += `<div class="form-grid">
+        <div class="field"><label>${tr("debate_rounds")}</label><input type="number" min="1" max="3" data-team-field="debate_rounds" value="${esc(d.debate_rounds ?? 1)}"></div>
+      </div>`;
+    }
+
+    html += `<h4 style="margin-top:12px"><span>Agents (${d.agents.length}/8)</span>
+      <button class="btn sm" data-agent-add="1" ${d.agents.length >= 8 ? "disabled" : ""}>${tr("add_agent")}</button></h4>`;
+
+    d.agents.forEach((ag, i) => {
+      const bot = ag.bot || { color: "violet", head: "antenna", accessory: "none" };
+      const swatches = COLORS.map((c) =>
+        `<button class="swatch ${bot.color === c ? "active" : ""}" style="background:${PAL[c][0]}" title="${c}" data-bot-color="${i}:${c}"></button>`
+      ).join("");
+      const headBtns = HEADS.map((h) =>
+        `<button class="opt-pill ${bot.head === h ? "active" : ""}" data-bot-head="${i}:${h}">${h}</button>`
+      ).join("");
+      const accBtns = ACCS.map((ac) =>
+        `<button class="opt-pill ${bot.accessory === ac ? "active" : ""}" data-bot-acc="${i}:${ac}">${ac}</button>`
+      ).join("");
+
+      html += `<div class="agent-editor">
+        <div class="ae-top">
+          <div class="ae-preview">${botSvg(bot, "running", 44)}</div>
+          <div class="ae-meta form-grid" style="margin:0">
+            <div class="field"><label>${tr("agent_name")}</label><input type="text" data-agent-field="${i}:name" value="${esc(ag.name)}"></div>
+            <div class="field"><label>${tr("agent_role")}</label><input type="text" data-agent-field="${i}:role" value="${esc(ag.role)}"></div>
+          </div>
+          <div class="ae-actions">
+            <button class="btn sm" data-agent-move="${i}:-1" ${i === 0 ? "disabled" : ""}>▲</button>
+            <button class="btn sm" data-agent-move="${i}:1" ${i === d.agents.length - 1 ? "disabled" : ""}>▼</button>
+            <button class="btn danger sm" data-agent-del="${i}" ${d.agents.length <= 2 ? "disabled" : ""}>✕</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>${tr("agent_prompt")}</label>
+          <textarea data-agent-field="${i}:prompt">${esc(ag.prompt)}</textarea>
+        </div>
+        <div class="picker-row"><span class="picker-label">${tr("color")}</span>${swatches}</div>
+        <div class="picker-row"><span class="picker-label">${tr("head")}</span>${headBtns}</div>
+        <div class="picker-row"><span class="picker-label">${tr("acc")}</span>${accBtns}</div>
+        <div class="checks">
+          <label><input type="checkbox" data-agent-bool="${i}:approval_after" ${ag.approval_after ? "checked" : ""}> ${tr("approval_after")}</label>
+          ${d.mode === "critic_loop" ? `<label><input type="checkbox" data-agent-bool="${i}:is_critic" ${ag.is_critic ? "checked" : ""}> ${tr("is_critic")}</label>` : ""}
+          ${d.mode === "debate" ? `<label><input type="checkbox" data-agent-bool="${i}:is_synthesizer" ${ag.is_synthesizer ? "checked" : ""}> ${tr("is_synth")}</label>` : ""}
+        </div>
+      </div>`;
+    });
+
+    html += `</div>`;
+    return html;
+  }
+
+  function renderSettingsTab() {
+    const s = (payload && payload.settings) || { auto_mode: "smart", default_team: "quick-trio", language: "vi", stage_theme: "studio" };
+    const teams = (payload && payload.teams) || [];
+    const recent = (payload && payload.recent_runs) || [];
+
+    const autoCards = [
+      ["smart", tr("auto_smart"), tr("auto_smart_desc")],
+      ["always", tr("auto_always"), tr("auto_always_desc")],
+      ["manual", tr("auto_manual"), tr("auto_manual_desc")],
+    ].map(([id, title, desc]) =>
+      `<button class="mode-card ${s.auto_mode === id ? "active" : ""}" data-set-auto="${id}">
+        <strong>${esc(title)}</strong><span>${esc(desc)}</span>
+      </button>`
+    ).join("");
+
+    const historyHtml = recent.length
+      ? recent.map((r) => `<div class="history-item" data-open-run="${esc(r.run_id)}">
+          <div style="min-width:0">
+            <div class="ht">${esc(r.team_icon || "🎭")} ${esc(r.goal)}</div>
+            <div class="hs">${esc(r.team_name)} · ${esc(r.status)}</div>
+          </div>
+          <span class="pill ${esc(r.status)}">${esc(tr("status")[r.status] || r.status)}</span>
+        </div>`).join("")
+      : `<div style="font-size:12px;color:var(--muted)">—</div>`;
+
+    return `<div class="panel">
+      <h4>${tr("auto_mode_title")}</h4>
+      <div class="mode-cards">${autoCards}</div>
+      <div class="form-grid" style="margin-top:10px">
+        <div class="field">
+          <label>${tr("default_team_label")}</label>
+          <select data-setting-select="default_team">
+            ${teams.map((t) => `<option value="${esc(t.id)}" ${s.default_team === t.id ? "selected" : ""}>${esc(t.icon)} ${esc(t.name)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label>${tr("language_label")}</label>
+          <select data-setting-select="language">
+            <option value="vi" ${s.language === "vi" ? "selected" : ""}>Tiếng Việt</option>
+            <option value="en" ${s.language === "en" ? "selected" : ""}>English</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>${tr("stage_theme")}</label>
+          <select data-setting-select="stage_theme">
+            ${["studio","arena","lab","minimal"].map((th) => `<option value="${th}" ${s.stage_theme === th ? "selected" : ""}>${th}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <h4>${tr("recent_runs")}</h4>
+      ${historyHtml}
+    </div>`;
+  }
+
+  function render() {
+    const root = document.getElementById("app");
+    if (!payload) {
+      root.innerHTML = `<div class="empty-box">${tr("waiting_solomon")}</div>`;
+      return;
+    }
+    const toastHtml = toast ? `<div class="toast ${toast.err ? "err" : ""}">${esc(toast.text)}</div>` : "";
+    let body = "";
+    if (activeTab === "studio") body = renderStudioTab();
+    else if (activeTab === "settings") body = renderSettingsTab();
+    else body = renderStageTab();
+    root.innerHTML = renderTopBar() + toastHtml + body;
+  }
+
+  // ------------------------------------------------------------ Event handlers
+  document.addEventListener("input", (ev) => {
+    const el = ev.target;
+    if (el.id === "approval-feedback") { approvalFeedback = el.value; return; }
+    if (el.id === "import-json-input") { importText = el.value; return; }
+    if (!studioDraft) return;
+    if (el.dataset.teamField) {
+      const k = el.dataset.teamField;
+      studioDraft[k] = k === "debate_rounds" ? Number(el.value) : el.value;
+      if (k === "mode") render();
+      return;
+    }
+    if (el.dataset.loopField) {
+      studioDraft.loop = studioDraft.loop || { max_rounds: 3, target_score: 8.5 };
+      studioDraft.loop[el.dataset.loopField] = Number(el.value);
+      return;
+    }
+    if (el.dataset.agentField) {
+      const [idxStr, field] = el.dataset.agentField.split(":");
+      const ag = studioDraft.agents[Number(idxStr)];
+      if (ag) ag[field] = el.value;
+    }
+  });
+
+  document.addEventListener("change", async (ev) => {
+    const el = ev.target;
+    if (el.dataset.agentBool && studioDraft) {
+      const [idxStr, field] = el.dataset.agentBool.split(":");
+      const ag = studioDraft.agents[Number(idxStr)];
+      if (ag) {
+        if ((field === "is_critic" || field === "is_synthesizer") && el.checked) {
+          studioDraft.agents.forEach((x) => { x[field] = false; });
+        }
+        ag[field] = el.checked;
+        render();
+      }
+      return;
+    }
+    if (el.dataset.settingSelect) {
+      await updateSetting({ [el.dataset.settingSelect]: el.value });
+    }
+  });
+
+  async function updateSetting(patch) {
+    busy = true;
+    try {
+      const res = await request("tools/call", { name: "set_settings", arguments: patch });
+      if (res && res.structuredContent) {
+        payload.settings = res.structuredContent.settings;
+        if (res.structuredContent.teams) payload.teams = res.structuredContent.teams;
+        showToast(tr("settings_ok"));
+      }
+    } catch (err) {
+      showToast(String(err.message || err), true);
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  document.addEventListener("click", async (ev) => {
+    const el = ev.target.closest("[data-tab],[data-select-agent],[data-close-inspector],[data-approve],[data-summon-team],[data-edit-team],[data-studio-pick],[data-studio-new],[data-studio-save],[data-studio-default],[data-studio-dup],[data-studio-del],[data-studio-export],[data-studio-toggle-import],[data-studio-do-import],[data-agent-add],[data-agent-del],[data-agent-move],[data-bot-color],[data-bot-head],[data-bot-acc],[data-set-auto],[data-open-run]");
+    if (!el) return;
+
+    if (el.dataset.tab) {
+      activeTab = el.dataset.tab;
+      render();
+      schedulePoll();
+      return;
+    }
+    if (el.dataset.selectAgent) {
+      selectedAgentId = selectedAgentId === el.dataset.selectAgent ? null : el.dataset.selectAgent;
+      render();
+      return;
+    }
+    if (el.dataset.closeInspector) { selectedAgentId = null; render(); return; }
+
+    if (el.dataset.editTeam) {
+      selectStudioTeam(el.dataset.editTeam);
+      activeTab = "studio";
+      stopPoll();
+      render();
+      return;
+    }
+
+    if (el.dataset.summonTeam) {
+      const tid = el.dataset.summonTeam;
+      const t = (payload && payload.teams || []).find((x) => x.id === tid);
+      request("ui/message", {
+        role: "user",
+        content: [{ type: "text", text: `Hãy dùng đội Solomon "${t ? t.name : tid}" (team_id="${tid}") cho câu hỏi tiếp theo của tôi. Hỏi tôi mục tiêu cần xử lý nếu chưa rõ.` }]
+      }).catch(() => {});
+      showToast(lang() === "vi" ? `Đã gửi yêu cầu triệu tập ${t ? t.name : tid} tới Claude!` : `Sent request to summon ${t ? t.name : tid}!`);
+      return;
+    }
+
+    if (el.dataset.approve && payload && payload.run && !busy) {
+      const decision = el.dataset.approve;
+      const runId = payload.run.run_id;
+      const agentName = payload.run.pending_approval ? payload.run.pending_approval.agent_name : "";
+      busy = true; render();
+      try {
+        const res = await request("tools/call", {
+          name: "approve_gate",
+          arguments: { run_id: runId, decision, feedback: approvalFeedback }
+        });
+        approvalFeedback = "";
+        if (res && res.structuredContent) {
+          applyPayload(res.structuredContent);
+        }
+        const msg = decision === "approve"
+          ? `Tôi đã duyệt bước ${agentName} trên sân khấu Solomon (run_id="${runId}"). Hãy tiếp tục lượt agent kế tiếp bằng step_complete.`
+          : decision === "revise"
+            ? `Tôi yêu cầu ${agentName} chỉnh sửa lại trên sân khấu Solomon (run_id="${runId}"). Hãy làm lại lượt đó theo góp ý mới rồi gọi step_complete.`
+            : `Tôi đã dừng phiên sân khấu Solomon (${runId}).`;
+        request("ui/message", { role: "user", content: [{ type: "text", text: msg }] }).catch(() => {});
+      } catch (err) {
+        showToast(String(err.message || err), true);
+      } finally {
+        busy = false; render();
+      }
+      return;
+    }
+
+    if (el.dataset.studioPick) { selectStudioTeam(el.dataset.studioPick); render(); return; }
+    if (el.dataset.studioNew) {
+      studioSelectedId = "__new__";
+      studioDraft = {
+        id: "",
+        name: lang() === "vi" ? "Đội tuỳ biến mới" : "My Custom Squad",
+        icon: "🚀",
+        description: "",
+        mode: "pipeline",
+        stage_theme: "studio",
+        debate_rounds: 1,
+        loop: { max_rounds: 3, target_score: 8.5 },
+        builtin: false,
+        agents: [
+          { id: "explorer", name: lang() === "vi" ? "Khám phá" : "Explorer", role: "Lead Analyst", prompt: "Phân tích vấn đề và đề xuất giải pháp rõ ràng.", bot: { color: "sky", head: "visor", accessory: "lens" } },
+          { id: "critic", name: lang() === "vi" ? "Phản biện" : "Critic", role: "Quality Reviewer", prompt: "Chỉ ra rủi ro, lỗ hổng và đề xuất cải thiện sắc bén.", bot: { color: "amber", head: "horns", accessory: "shield" } },
+        ]
+      };
+      render();
+      return;
+    }
+
+    if (el.dataset.studioToggleImport) { importOpen = !importOpen; render(); return; }
+    if (el.dataset.studioDoImport && !busy) {
+      try {
+        const parsed = JSON.parse(importText);
+        busy = true; render();
+        const res = await request("tools/call", { name: "save_team", arguments: parsed });
+        if (res && res.isError) throw new Error((res.content && res.content[0] && res.content[0].text) || "Error");
+        if (res && res.structuredContent) {
+          payload.teams = res.structuredContent.teams;
+          selectStudioTeam(res.structuredContent.team.id);
+          importOpen = false; importText = "";
+          showToast(tr("saved_ok"));
+        }
+      } catch (err) {
+        showToast(String(err.message || err), true);
+      } finally { busy = false; render(); }
+      return;
+    }
+
+    if (el.dataset.studioSave && studioDraft && !busy) {
+      busy = true; render();
+      try {
+        const arg = { ...studioDraft };
+        if (!arg.id) delete arg.id;
+        delete arg.builtin; delete arg.customized; delete arg.updated_at;
+        const res = await request("tools/call", { name: "save_team", arguments: arg });
+        if (res && res.isError) throw new Error((res.content && res.content[0] && res.content[0].text) || "Save failed");
+        if (res && res.structuredContent) {
+          payload.teams = res.structuredContent.teams;
+          payload.settings = res.structuredContent.settings;
+          selectStudioTeam(res.structuredContent.team.id);
+          showToast(tr("saved_ok"));
+        }
+      } catch (err) {
+        showToast(String(err.message || err), true);
+      } finally { busy = false; render(); }
+      return;
+    }
+
+    if (el.dataset.studioDefault) {
+      await updateSetting({ default_team: el.dataset.studioDefault });
+      return;
+    }
+
+    if (el.dataset.studioDup && !busy) {
+      busy = true; render();
+      try {
+        const res = await request("tools/call", { name: "duplicate_team", arguments: { source_id: el.dataset.studioDup } });
+        if (res && res.structuredContent) {
+          payload.teams = res.structuredContent.teams;
+          selectStudioTeam(res.structuredContent.team.id);
+          showToast(tr("saved_ok"));
+        }
+      } catch (err) { showToast(String(err.message || err), true); }
+      finally { busy = false; render(); }
+      return;
+    }
+
+    if (el.dataset.studioDel && !busy) {
+      busy = true; render();
+      try {
+        const res = await request("tools/call", { name: "delete_team", arguments: { team_id: el.dataset.studioDel } });
+        if (res && res.isError) throw new Error((res.content && res.content[0] && res.content[0].text) || "Delete failed");
+        if (res && res.structuredContent) {
+          payload.teams = res.structuredContent.teams;
+          payload.settings = res.structuredContent.settings;
+          const next = payload.teams.find((t) => t.id === el.dataset.studioDel) || payload.teams[0];
+          if (next) selectStudioTeam(next.id);
+          showToast(res.content && res.content[0] ? res.content[0].text : "OK");
+        }
+      } catch (err) { showToast(String(err.message || err), true); }
+      finally { busy = false; render(); }
+      return;
+    }
+
+    if (el.dataset.studioExport && studioDraft) {
+      const json = JSON.stringify(studioDraft, null, 2);
+      if (navigator.clipboard) navigator.clipboard.writeText(json).catch(() => {});
+      showToast(lang() === "vi" ? "Đã sao chép JSON đội hình vào clipboard!" : "Team JSON copied to clipboard!");
+      return;
+    }
+
+    if (el.dataset.agentAdd && studioDraft && studioDraft.agents.length < 8) {
+      const n = studioDraft.agents.length + 1;
+      studioDraft.agents.push({
+        id: `agent-${n}`,
+        name: `Agent ${n}`,
+        role: "Specialist",
+        prompt: "Đóng góp góc nhìn chuyên sâu từ vai trò của bạn.",
+        approval_after: false,
+        bot: { color: COLORS[n % COLORS.length], head: HEADS[n % HEADS.length], accessory: ACCS[n % ACCS.length] },
+      });
+      render();
+      return;
+    }
+    if (el.dataset.agentDel !== undefined && studioDraft && studioDraft.agents.length > 2) {
+      studioDraft.agents.splice(Number(el.dataset.agentDel), 1);
+      render();
+      return;
+    }
+    if (el.dataset.agentMove && studioDraft) {
+      const [iStr, dStr] = el.dataset.agentMove.split(":");
+      const i = Number(iStr), j = i + Number(dStr);
+      if (j >= 0 && j < studioDraft.agents.length) {
+        const tmp = studioDraft.agents[i];
+        studioDraft.agents[i] = studioDraft.agents[j];
+        studioDraft.agents[j] = tmp;
+        render();
+      }
+      return;
+    }
+    if (el.dataset.botColor && studioDraft) {
+      const [i, val] = el.dataset.botColor.split(":");
+      studioDraft.agents[Number(i)].bot.color = val;
+      render();
+      return;
+    }
+    if (el.dataset.botHead && studioDraft) {
+      const [i, val] = el.dataset.botHead.split(":");
+      studioDraft.agents[Number(i)].bot.head = val;
+      render();
+      return;
+    }
+    if (el.dataset.botAcc && studioDraft) {
+      const [i, val] = el.dataset.botAcc.split(":");
+      studioDraft.agents[Number(i)].bot.accessory = val;
+      render();
+      return;
+    }
+    if (el.dataset.setAuto) { await updateSetting({ auto_mode: el.dataset.setAuto }); return; }
+    if (el.dataset.openRun) {
+      activeRunId = el.dataset.openRun;
+      activeTab = "stage";
+      selectedAgentId = null;
+      await pollOnce();
+    }
+  });
+
+  // ------------------------------------------------------------ Init
+  request("ui/initialize", {
+    appInfo: { name: "solomon-stage", version: "1.0.0" },
+    appCapabilities: {},
+    protocolVersion: "2026-01-26",
+  }).then((res) => {
+    if (res && res.hostContext) applyContext(res.hostContext);
+    notify("ui/notifications/initialized", {});
+    // Hydrate immediately in case tool-result arrives later or host reloads iframe
+    return request("tools/call", { name: "get_stage_state", arguments: {} });
+  }).then((res) => {
+    if (!payload && res && res.structuredContent) applyPayload(res.structuredContent);
+  }).catch(() => {
+    notify("ui/notifications/initialized", {});
+  });
+})();
+</script>
+</body>
+</html>

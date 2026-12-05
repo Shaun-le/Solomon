@@ -1,0 +1,58 @@
+{
+  "manifest_version": "0.3",
+  "name": "solomon",
+  "display_name": "Solomon — Multi-Agent Stage",
+  "version": "1.0.0",
+  "description": "Customizable multi-agent orchestration with a live pixel-bot stage and team studio right inside Claude Desktop. Zero API keys or external models required.",
+  "long_description": "Solomon turns Claude Desktop into a customizable multi-agent workshop. Design your own teams of pixel-bot agents (Sequential Pipelines, Debate Councils, Critic-Refiner Loops, Auto-Routers, and Human Approval Gates) directly inside Claude's chat via an interactive MCP App. Claude itself powers every agent role on your existing plan — no external API keys, no separate web server.",
+  "author": {
+    "name": "Lê Hữu Lợi"
+  },
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/index.mjs"
+      ],
+      "env": {
+        "SOLOMON_AUTO_MODE": "${user_config.auto_mode}",
+        "SOLOMON_LANGUAGE": "${user_config.language}",
+        "SOLOMON_DEFAULT_TEAM": "${user_config.default_team}"
+      }
+    }
+  },
+  "user_config": {
+    "auto_mode": {
+      "type": "string",
+      "title": "Auto-Stage Mode",
+      "description": "How Solomon triggers during chat: 'smart' (default — auto for complex questions), 'always' (almost every question), or 'manual' (only when requested).",
+      "default": "smart",
+      "required": false
+    },
+    "language": {
+      "type": "string",
+      "title": "Interface Language",
+      "description": "Stage & Studio language: 'vi' (Tiếng Việt) or 'en' (English).",
+      "default": "vi",
+      "required": false
+    },
+    "default_team": {
+      "type": "string",
+      "title": "Default Team ID",
+      "description": "Default team summoned in Auto-Stage mode (e.g. quick-trio, devils-council, critic-loop, code-squad, research-dive, or your custom team ID).",
+      "default": "quick-trio",
+      "required": false
+    }
+  },
+  "compatibility": {
+    "claude_desktop": ">=0.10.0"
+  },
+  "platforms": [
+    "darwin",
+    "win32",
+    "linux"
+  ]
+}
