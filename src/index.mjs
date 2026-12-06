@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Solomon MCP Server — stdio transport entrypoint.
+ * Solomon MCP Server — stdio transport entrypoint (plus optional `solomon stage` Local Web Stage).
  * Speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (logs on stderr only).
- * Zero external runtime dependencies; runs directly on Claude Desktop's built-in Node.js.
+ * Zero external runtime dependencies; runs directly on Node.js >= 20.
  */
 
 import readline from "node:readline";
@@ -10,41 +10,77 @@ import { StageEngine } from "./engine.mjs";
 import { createProtocolHandler } from "./protocol.mjs";
 import { SolomonStore } from "./store.mjs";
 
-const store = new SolomonStore();
-const engine = new StageEngine(store);
-const protocol = createProtocolHandler({ store, engine });
+const cliArgs = process.argv.slice(2);
+const firstArg = cliArgs[0] || "";
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  crlfDelay: Infinity,
-});
+if (firstArg === "stage" || firstArg === "web" || firstArg === "--stage" || firstArg === "--web") {
+  const { startWebStage } = await import("./web.mjs");
+  const portFlagIdx = cliArgs.findIndex((a) => a === "--port" || a === "-p");
+  const rawPort =
+    portFlagIdx >= 0 && cliArgs[portFlagIdx + 1]
+      ? cliArgs[portFlagIdx + 1]
+      : process.env.SOLOMON_WEB_PORT || "4747";
+  const parsedPort = Number.parseInt(rawPort, 10);
+  const port = Number.isFinite(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 4747;
+  const openBrowser = !cliArgs.includes("--no-open");
 
-function writeResponse(obj) {
-  if (!obj) return;
-  process.stdout.write(JSON.stringify(obj) + "\n");
-}
-
-rl.on("line", async (rawLine) => {
-  const line = rawLine.trim();
-  if (!line) return;
-  let msg;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    writeResponse({
-      jsonrpc: "2.0",
-      id: null,
-      error: { code: -32700, message: "Parse error" },
-    });
-    return;
-  }
-  const resp = await protocol.handleMessage(msg);
-  if (resp) writeResponse(resp);
-});
-
-rl.on("close", () => {
+  const instance = await startWebStage({ port, openBrowser });
+  const shutdown = async () => {
+    await instance.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+} else if (firstArg === "--help" || firstArg === "-h") {
+  process.stdout.write(
+    [
+      "solomon — Multi-agent stage MCP server & visual workflow canvas",
+      "",
+      "Usage:",
+      "  solomon                         Start MCP stdio server (for Claude, Antigravity, Codex)",
+      "  solomon stage [--port 4747] [--no-open]",
+      "                                  Start Local Web Stage companion UI (for Codex CLI / Claude Code)",
+      "",
+    ].join("\n")
+  );
   process.exit(0);
-});
+} else {
+  const store = new SolomonStore();
+  const engine = new StageEngine(store);
+  const protocol = createProtocolHandler({ store, engine });
 
-process.on("SIGINT", () => process.exit(0));
-process.on("SIGTERM", () => process.exit(0));
+  const rl = readline.createInterface({
+    input: process.stdin,
+    crlfDelay: Infinity,
+  });
+
+  function writeResponse(obj) {
+    if (!obj) return;
+    process.stdout.write(JSON.stringify(obj) + "\n");
+  }
+
+  rl.on("line", async (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      writeResponse({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: "Parse error" },
+      });
+      return;
+    }
+    const resp = await protocol.handleMessage(msg);
+    if (resp) writeResponse(resp);
+  });
+
+  rl.on("close", () => {
+    process.exit(0);
+  });
+
+  process.on("SIGINT", () => process.exit(0));
+  process.on("SIGTERM", () => process.exit(0));
+}

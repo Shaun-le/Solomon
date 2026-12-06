@@ -1,12 +1,36 @@
 #!/usr/bin/env bash
-# One-line installer for Solomon (Multi-Agent Stage plugin for Claude Desktop)
+# One-line installer for Solomon (Multi-Agent Stage plugin for Claude Desktop, Google Antigravity & OpenAI Codex)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Shaun-le/Solomon/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Shaun-le/Solomon/main/scripts/install.sh | bash -s -- --target all
+#   curl -fsSL https://raw.githubusercontent.com/Shaun-le/Solomon/main/scripts/install.sh | bash -s -- --target antigravity
+#   curl -fsSL https://raw.githubusercontent.com/Shaun-le/Solomon/main/scripts/install.sh | bash -s -- --target codex
 
 set -euo pipefail
 
 REPO_URL="${SOLOMON_REPO_URL:-https://github.com/Shaun-le/Solomon.git}"
 INSTALL_DIR="${SOLOMON_INSTALL_DIR:-$HOME/.solomon-plugin}"
+TARGET="${SOLOMON_TARGET:-auto}"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --target|-t)
+      TARGET="${2:-auto}"
+      shift 2
+      ;;
+    --target=*)
+      TARGET="${1#*=}"
+      shift
+      ;;
+    claude|antigravity|codex|all|auto)
+      TARGET="$1"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
 
 if ! command -v node >/dev/null 2>&1; then
   echo "Error: Node.js >= 20 is required. Install from https://nodejs.org" >&2
@@ -29,12 +53,68 @@ fi
 
 node "$INSTALL_DIR/scripts/build.mjs"
 node "$INSTALL_DIR/scripts/pack-mcpb.mjs"
-node "$INSTALL_DIR/scripts/install-claude.mjs"
+
+DO_CLAUDE=0
+DO_ANTIGRAVITY=0
+DO_CODEX=0
+
+if [ "$TARGET" = "all" ]; then
+  DO_CLAUDE=1
+  DO_ANTIGRAVITY=1
+  DO_CODEX=1
+elif [ "$TARGET" = "auto" ]; then
+  if [ -d "$HOME/Library/Application Support/Claude" ] || [ -d "$HOME/.config/Claude" ] || [ -d "$HOME/.claude" ]; then
+    DO_CLAUDE=1
+  fi
+  if [ -d "$HOME/.gemini" ]; then
+    DO_ANTIGRAVITY=1
+  fi
+  if [ -d "$HOME/.codex" ] || command -v codex >/dev/null 2>&1; then
+    DO_CODEX=1
+  fi
+  if [ "$DO_CLAUDE" -eq 0 ] && [ "$DO_ANTIGRAVITY" -eq 0 ] && [ "$DO_CODEX" -eq 0 ]; then
+    DO_CLAUDE=1
+  fi
+else
+  IFS=',' read -ra PARTS <<< "$TARGET"
+  for part in "${PARTS[@]}"; do
+    case "$part" in
+      claude) DO_CLAUDE=1 ;;
+      antigravity|agy) DO_ANTIGRAVITY=1 ;;
+      codex) DO_CODEX=1 ;;
+      all) DO_CLAUDE=1; DO_ANTIGRAVITY=1; DO_CODEX=1 ;;
+      *)
+        echo "Warning: unknown target '$part' (valid: auto, all, claude, antigravity, codex)" >&2
+        ;;
+    esac
+  done
+fi
+
+INSTALLED=()
+
+if [ "$DO_CLAUDE" -eq 1 ]; then
+  node "$INSTALL_DIR/scripts/install-claude.mjs"
+  INSTALLED+=("Claude Desktop / Claude Code")
+fi
+
+if [ "$DO_ANTIGRAVITY" -eq 1 ]; then
+  node "$INSTALL_DIR/scripts/install-antigravity.mjs"
+  INSTALLED+=("Google Antigravity (~/.gemini/config/plugins/solomon)")
+fi
+
+if [ "$DO_CODEX" -eq 1 ]; then
+  node "$INSTALL_DIR/scripts/install-codex.mjs"
+  INSTALLED+=("OpenAI Codex (~/.codex/config.toml)")
+fi
 
 echo ""
 echo "Solomon installed successfully!"
-echo "- Auto-sync enabled: restarting Claude pulls new commits from GitHub automatically."
+for item in "${INSTALLED[@]}"; do
+  echo "- Installed for: $item"
+done
+echo "- Auto-sync enabled: restarting your host pulls new commits from GitHub automatically."
 echo "- Personal data & memory stay strictly private & local in: ~/.solomon/"
 echo "- MCPB bundle also built at: $INSTALL_DIR/dist/solomon.mcpb"
-echo "- Slash command skill installed at: ~/.claude/skills/solomon/SKILL.md"
-echo "- Restart Claude Desktop and type /solomon <goal> (or /solomon studio)."
+if [ "$DO_CODEX" -eq 1 ]; then
+  echo "- Codex CLI live web stage: run 'node $INSTALL_DIR/server/index.mjs stage' (or 'npx solomon stage')."
+fi

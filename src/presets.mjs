@@ -100,13 +100,19 @@ const RAW_PRESETS = [
     stage_theme: "minimal",
     outfit: "default",
     loop: { max_rounds: 3, target_score: 8.5 },
+    rubric: [
+      { id: "accuracy", label: "Độ chính xác", weight: 0.35, min: 7.5 },
+      { id: "completeness", label: "Độ đầy đủ", weight: 0.25, min: 7.0 },
+      { id: "edge_cases", label: "Trường hợp biên & rủi ro", weight: 0.2, min: 6.5 },
+      { id: "clarity", label: "Rõ ràng & sắc nét", weight: 0.2, min: 7.0 },
+    ],
     agents: [
       {
         id: "writer",
         name: "Tác giả",
         role: "Craft Writer",
         prompt:
-          "Viết/soạn thảo nội dung chất lượng cao theo yêu cầu người dùng. Nếu đây là vòng sửa, phải xử lý triệt để từng góp ý của Giám khảo và nâng rõ độ sắc nét.",
+          "Viết/soạn thảo nội dung chất lượng cao theo yêu cầu người dùng. Nếu đây là vòng sửa, phải xử lý triệt để mọi lỗi blocker/major trong sổ nợ lỗi và truyền kèm `resolved_issues`.",
         output_hint: "Bản thảo hoàn chỉnh của vòng hiện tại.",
         bot: { cast: "idea", color: "#9B5CF6", head: "antenna", prop: "pen", outfit: [] },
       },
@@ -116,8 +122,8 @@ const RAW_PRESETS = [
         role: "Strict Rubric Judge",
         is_critic: true,
         prompt:
-          "Chấm điểm khắt khe bản thảo theo thang 0–10 (độ rõ ràng, độ chính xác, chiều sâu, tính thuyết phục). BẮT BUỘC truyền tham số `score` (số 0–10) và liệt kê rõ những chỗ cần sửa cụ thể nếu dưới ngưỡng.",
-        output_hint: "Điểm số + nhận xét chi tiết theo tiêu chí + danh sách việc cần sửa.",
+          "Chấm điểm khắt khe theo từng trục `rubric_scores` (accuracy, completeness, edge_cases, clarity) để Solomon tự tính điểm có trọng số. Bắt buộc liệt kê lỗi cụ thể trong `issues` (blocker/major/minor) nếu dưới ngưỡng, và truyền `checked_points` nếu chấm >= 9.0 ở vòng 1.",
+        output_hint: "Điểm theo từng trục rubric + danh sách lỗi cụ thể + tiêu chí đã kiểm chứng.",
         bot: { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", outfit: [] },
       },
     ],
@@ -146,8 +152,9 @@ const RAW_PRESETS = [
         id: "builder",
         name: "Lập trình viên",
         role: "Senior Engineer",
+        verify_after: ["code_syntax"],
         prompt:
-          "Triển khai mã nguồn rõ ràng, đúng thiết kế đã duyệt, xử lý lỗi chặt chẽ và tránh over-engineering.",
+          "Triển khai mã nguồn rõ ràng, đúng thiết kế đã duyệt, xử lý lỗi chặt chẽ và tránh over-engineering. Mọi khối mã JS/JSON sẽ được bộ kiểm chứng cú pháp tự động rà soát sau bước này.",
         bot: { cast: "experiment", color: "#22C55E", head: "antenna", prop: "none", outfit: [] },
       },
       {
@@ -209,6 +216,63 @@ const RAW_PRESETS = [
         prompt:
           "Tìm rủi ro, lỗ hổng logic, giả định ẩn và đề xuất cách kiểm chứng thực tế.",
         bot: { cast: "novelty", color: "#64748B", head: "antenna", eye: "#7dd3fc", prop: "stamp", outfit: [] },
+      },
+    ],
+  },
+  {
+    id: "deep-explore",
+    name: "Khám phá & Lai ghép (Explore-Prune)",
+    icon: "",
+    description:
+      "3 nhánh khám phá độc lập theo tiên đề đối lập -> Trọng tài đấu cặp 1-vs-1 -> Tổng hợp lai ghép ưu điểm mạnh nhất.",
+    mode: "explore_prune",
+    stage_theme: "minimal",
+    outfit: "default",
+    agents: [
+      {
+        id: "minimalist",
+        name: "Tối giản",
+        role: "Zero-Bloat Explorer",
+        prior_lens: "Tối thiểu hoá độ phức tạp, 0 dependency thừa, chạy được ngay với chi phí thấp nhất",
+        prompt:
+          "Đề xuất phương án tối giản nhất có thể giải quyết 80%+ cốt lõi bài toán với độ phức tạp thấp nhất. Khai báo `core_mechanism` và các giả định rủi ro trong `claims`.",
+        bot: { cast: "empirical", color: "#16B47E", head: "antenna2", prop: "none", outfit: [] },
+      },
+      {
+        id: "architect-ideal",
+        name: "Bền vững",
+        role: "Scalable Designer",
+        prior_lens: "Tối ưu cho độ bền, khả năng mở rộng, ranh giới rõ ràng và bảo trì dài hạn",
+        prompt:
+          "Đề xuất phương án bài bản nhất cho tăng trưởng dài hạn, chịu lỗi và dễ mở rộng. Khai báo `core_mechanism` khác biệt và các giả định rủi ro trong `claims`.",
+        bot: { cast: "lead", color: "#5B5BE6", head: "visor", prop: "book", outfit: [] },
+      },
+      {
+        id: "contrarian",
+        name: "Đảo ngược",
+        role: "First-Principles Explorer",
+        prior_lens: "Lật ngược giả định mặc định của đề bài để tìm lối đi bất ngờ có đòn bẩy cao hơn",
+        prompt:
+          "Thách thức giả định ngầm của đề bài và đề xuất 1 hướng tiếp cận khác hẳn lối mòn thông thường. Khai báo `core_mechanism` và các giả định trong `claims`.",
+        bot: { cast: "cross", color: "#F0435A", head: "cat", prop: "magnifier", outfit: [] },
+      },
+      {
+        id: "judge",
+        name: "Trọng tài",
+        role: "Pairwise Evaluator",
+        is_judge: true,
+        prompt:
+          "So sánh đối đầu từng cặp (minimalist vs architect-ideal, architect-ideal vs contrarian, minimalist vs contrarian) dưới các tình huống biên khắc nghiệt nhất. Bắt buộc truyền `pairwise_comparisons` và phản biện các claim rủi ro bằng `claim_verdicts`.",
+        bot: { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", outfit: [] },
+      },
+      {
+        id: "synthesizer",
+        name: "Lai ghép",
+        role: "Crossover Synthesizer",
+        is_synthesizer: true,
+        prompt:
+          "Dựa vào bảng xếp hạng đấu cặp, lấy khung vững chắc nhất của phương án dẫn đầu và lai ghép ưu điểm sắc bén nhất từ phương án á quân. Tránh mọi claim đã bị bác bỏ và nêu rõ điều kiện kiểm chứng.",
+        bot: { cast: "chief", color: "#2563EB", head: "antenna", prop: "pen", outfit: [] },
       },
     ],
   },

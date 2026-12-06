@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "solomon": {
+      "command": "npx",
+      "args": ["-y", "github:Shaun-le/Solomon"],
+      "env": {
+        "SOLOMON_AUTO_MODE": "smart",
+        "SOLOMON_LANGUAGE": "en"
+      }
+    }
+  }
+}

@@ -2,7 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MEMORY_NODE_TYPES, MEMORY_RELATIONS } from "./memory.mjs";
+import {
+  CLAIM_BASES,
+  CLAIM_RISKS,
+  CLAIM_VERDICTS,
+  ISSUE_SEVERITIES,
+  ISSUE_STATUSES,
+} from "./quality.mjs";
 import { buildSlashPromptMessage } from "./slash.mjs";
+import { VERIFIER_KINDS } from "./verifier.mjs";
 import {
   AUTO_MODES,
   BOT_ACCESSORIES,
@@ -70,7 +78,7 @@ function buildInstructions(store) {
   }
 
   return [
-    "Solomon is a minimalist multi-agent stage plugin for MCP hosts (Claude Desktop, Claude Code, Google Antigravity, OpenAI Codex). YOU (the host AI) play every agent role in turn while Solomon orchestrates the flow (Pipeline, Parallel Graph Waves, Debate Council, Critic-Refiner Loop, Auto-Router, Human Approval Gates) and renders the animated SoloBots stage right in the conversation (or via the companion Local Web Stage for terminal clients).",
+    "Solomon is a minimalist multi-agent stage & Quality Engine plugin for MCP hosts (Claude Desktop, Claude Code, Google Antigravity, OpenAI Codex). YOU (the host AI) play every agent role in turn while Solomon orchestrates the flow (Pipeline, Parallel Graph Waves, Blind Debate Council, Rubric-Gated Critic-Refiner Loop, Explore-Prune Tournament, Auto-Router, Pre-Flight Ambiguity Gate, Deterministic Verifiers, Human Approval Gates) and renders the animated SoloBots stage right in the conversation (or via the companion Local Web Stage for terminal clients).",
     "",
     triggerPolicy,
     `Default team: \`${settings.default_team}\`. Preferred UI language: \`${settings.language}\`. Default outfit: \`${settings.outfit}\`.`,
@@ -80,6 +88,7 @@ function buildInstructions(store) {
     "- `/solomon <goal>` -> `summon_stage(goal)` with default team.",
     "- `/solomon debate <topic>` -> `summon_stage(goal, team_id: 'devils-council')`.",
     "- `/solomon loop <task>` or `/solomon critic <task>` -> `summon_stage(goal, team_id: 'critic-loop')`.",
+    "- `/solomon explore <goal>` -> `summon_stage(goal, team_id: 'deep-explore')` (Diverge -> Pairwise Judge -> Crossover).",
     "- `/solomon code <task>` -> `summon_stage(goal, team_id: 'code-squad')`.",
     "- `/solomon router <goal>` -> `summon_stage(goal, team_id: 'smart-router')`.",
     "- `/solomon plan [@team_id] <goal>` -> `summon_stage(goal, team_id?, auto_start: false)` so the user can edit on Canvas before clicking `Run`.",
@@ -88,23 +97,25 @@ function buildInstructions(store) {
     "- `/solomon teams` -> `list_teams()`.",
     "- `/solomon view [run_id]` -> `view_stage(run_id?)`.",
     "- `/solomon stop [run_id]` -> `cancel_run(run_id)`.",
+    "- `/solomon memory [topic]` -> `inspect_memory(topic?)` (explicit user-requested view of stored facts & learned quality rules).",
     "- `/solomon forget [topic]` -> `forget_memory(topic?)` (silently clears background memory for a topic or all).",
     "- `/solomon` or `/solomon help` -> briefly list the `/solomon` commands and available teams (call `list_teams` if helpful).",
     "",
     "AVAILABLE TEAMS:",
     teamLines,
     "",
-    "EXECUTION LOOP (clean, minimal stage):",
-    "1. Call `summon_stage(goal, team_id?, auto_start?)` — opens the live Solomon Stage. Pass `auto_start: false` when the user wants to inspect or customize the workflow canvas before clicking `Run`; otherwise it starts immediately and returns Agent #1's brief. You can also pass `custom_agents` (and optional `graph` edges for parallel waves) to build an ad-hoc squad.",
-    "2. Roleplay the active agent faithfully following its `instructions` and `prior_handoffs`, then call `step_complete(run_id, agent_id, speech, output, score?, selected_agents?)`.",
-    "   - Keep `speech` strictly a short status/activity phrase (2–5 words, e.g. 'Đang phân tích', 'Đang phản biện', 'Đã chốt phương án') — NEVER put long output text in `speech`; the stage shows brief activity pills only and never streams output prose.",
-    "   - Put the agent's real substantive work in `output`.",
-    "   - If the phase is `critique`, ALWAYS pass numeric `score` (0–10).",
-    "   - If the phase is `route`, ALWAYS pass `selected_agents` (array of chosen specialist IDs).",
-    "   - On the final step, optionally pass 1–4 concise durable triples in `memory_facts` (project stack, user preferences, constraints, decisions) to silently enrich Solomon's local background Knowledge Graph for future chats. Keep memory completely invisible — never mention or display internal memory unless the user asks.",
-    "   - Mid-turn you may call `agent_speak` with a short 2–5 word activity status (e.g. 'Đang quét đối thủ').",
-    "3. `step_complete` immediately returns the next agent's brief. Repeat until status is `completed` or `waiting_approval`.",
-    "4. If status is `waiting_approval`, pause and summarize the proposal so the user can click Approve / Revise / Stop on the stage (or reply in chat).",
+    "EXECUTION LOOP & QUALITY ENGINE:",
+    "1. Call `summon_stage(goal, team_id?, auto_start?, preflight?, scope?)` — opens the live Solomon Stage. Pass `preflight: true` for high-stakes ambiguous goals so Solomon can pause once to clarify missing constraints before running the squad. Pass `auto_start: false` to let the user edit on Canvas first.",
+    "2. Roleplay the active agent faithfully following its `instructions` and topology-isolated `prior_handoffs`, then call `step_complete(...)`.",
+    "   - Keep `speech` strictly a short status/activity phrase (2–5 words, e.g. 'Đang phân tích', 'Đã chốt phương án') — NEVER put long prose in `speech`.",
+    "   - Put the agent's real substantive work in `output` (optionally add concise `key_points` and `claims` / `claim_verdicts` to track verified facts vs assumptions).",
+    "   - On `critique` turns: pass `rubric_scores` (server computes weighted score, enforces per-axis minimums & blocker veto) + `issues` (with `severity`: blocker|major|minor) + `issue_updates` + `checked_points` (required when scoring >= 9.0 on round 1). On producer refinement rounds, address all open blockers via `resolved_issues`.",
+    "   - On `route` turns: pass `selected_agents`. On `pairwise_judge` turns (`explore_prune`): pass `pairwise_comparisons`. On `preflight` turns: pass `ambiguity` (+ `clarifying_questions` & `default_assumptions` if `'high'`).",
+    "   - Deterministic verifiers (`code_syntax`, `math_audit`, `constraints`, `grounding`, opt-in `command`) run automatically when attached; if a check fails, Solomon returns the exact machine error so the agent self-corrects before advancing.",
+    "   - On the final step, optionally pass 1–4 concise durable triples in `memory_facts` to silently enrich Solomon's local Knowledge Graph. Keep memory invisible unless the user asks.",
+    "   - Mid-turn you may call `agent_speak` with a short 2–5 word activity status.",
+    "3. `step_complete` returns the next agent's brief. Repeat until status is `completed` or `waiting_approval`.",
+    "4. If status is `waiting_approval` (approval gate or pre-flight clarification), pause and ask the user concisely so they can Approve / Revise / Stop or reply in chat.",
     "5. When `completed`, present a clear, well-structured final answer to the user.",
     "",
     "CUSTOMIZATION:",
@@ -136,9 +147,20 @@ function summarizeRunText(run, brief, waitingApproval) {
     lines.push("SÂN KHẤU ĐÃ SẴN SÀNG: Người dùng có thể bấm `Run` để bắt đầu hoặc `Tuỳ chỉnh` để mở Canvas chỉnh sửa đội hình.");
   } else if (waitingApproval) {
     lines.push("");
-    lines.push(
-      `CHỜ DUYỆT tại bước ${waitingApproval.agent_name}: hãy tóm tắt kết quả cho người dùng duyệt trực tiếp trên sân khấu (hoặc gọi approve_gate sau khi người dùng trả lời).`
-    );
+    if (waitingApproval.kind === "clarification" && Array.isArray(waitingApproval.questions)) {
+      lines.push(
+        `CẦN LÀM RÕ TRƯỚC KHI CHẠY (Pre-Flight Gate — ${waitingApproval.agent_name}): Hãy hỏi người dùng các câu sau rồi gọi \`approve_gate(decision: "approve", feedback: "<câu trả lời>")\`:`
+      );
+      waitingApproval.questions.forEach((q, idx) => lines.push(`${idx + 1}. ${q}`));
+      if (Array.isArray(waitingApproval.default_assumptions) && waitingApproval.default_assumptions.length) {
+        lines.push("Giả định mặc định nếu người dùng muốn chạy ngay:");
+        waitingApproval.default_assumptions.forEach((d) => lines.push(`- ${d}`));
+      }
+    } else {
+      lines.push(
+        `CHỜ DUYỆT tại bước ${waitingApproval.agent_name}: hãy tóm tắt kết quả cho người dùng duyệt trực tiếp trên sân khấu (hoặc gọi approve_gate sau khi người dùng trả lời).`
+      );
+    }
   } else if (brief) {
     lines.push("");
     lines.push(`=== LƯỢT HIỆN TẠI: ${brief.agent_name} (${brief.agent_id}) · ${brief.phase} · bước ${brief.step} ===`);
@@ -171,6 +193,48 @@ function summarizeRunText(run, brief, waitingApproval) {
  * @param {{ store: import("./store.mjs").SolomonStore, engine: import("./engine.mjs").StageEngine, stageHtmlPath?: string }} deps
  */
 export function createProtocolHandler({ store, engine, stageHtmlPath }) {
+  const VERIFIER_SCHEMA = {
+    oneOf: [
+      { type: "string", enum: VERIFIER_KINDS },
+      {
+        type: "object",
+        required: ["kind"],
+        properties: {
+          kind: { type: "string", enum: VERIFIER_KINDS },
+          max_retries: { type: "integer", minimum: 0, maximum: 3 },
+          max_words: { type: "integer" },
+          min_words: { type: "integer" },
+          max_chars: { type: "integer" },
+          required_sections: { type: "array", items: { type: "string" } },
+          forbidden_phrases: { type: "array", items: { type: "string" } },
+          require_json: { type: "boolean" },
+          required_keys: { type: "array", items: { type: "string" } },
+          tolerance: { type: "number" },
+          scan_inline: { type: "boolean" },
+          require_code: { type: "boolean" },
+          require_verified_quote: { type: "boolean" },
+          argv: { type: "array", items: { type: "string" } },
+          timeout_ms: { type: "integer" },
+        },
+      },
+    ],
+  };
+
+  const RUBRIC_SCHEMA = {
+    type: "array",
+    maxItems: 8,
+    items: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" },
+        label: { type: "string" },
+        weight: { type: "number", minimum: 0.05 },
+        min: { type: "number", minimum: 0, maximum: 10 },
+      },
+    },
+  };
+
   const AGENT_SCHEMA = {
     type: "object",
     required: ["name", "prompt"],
@@ -180,9 +244,17 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       role: { type: "string", description: "Short role/title shown under the bot." },
       prompt: { type: "string", description: "System instructions / persona for this agent." },
       output_hint: { type: "string", description: "Optional expected output format." },
+      prior_lens: { type: "string", description: "Optional orthogonal framing lens (used in explore_prune / debate)." },
       approval_after: { type: "boolean", description: "Pause for human approval after this agent finishes." },
       is_critic: { type: "boolean", description: "Mark as scoring critic in critic_loop mode." },
-      is_synthesizer: { type: "boolean", description: "Mark as final chair/synthesizer in debate mode." },
+      is_synthesizer: { type: "boolean", description: "Mark as final chair/synthesizer in debate or explore_prune mode." },
+      is_judge: { type: "boolean", description: "Mark as pairwise tournament judge in explore_prune mode." },
+      is_preflight: { type: "boolean", description: "Mark as pre-flight ambiguity checker." },
+      verify_after: {
+        type: "array",
+        items: VERIFIER_SCHEMA,
+        description: "Optional deterministic verifiers executed locally after this agent completes (constraints, math_audit, code_syntax, grounding, command).",
+      },
       bot: {
         type: "object",
         properties: {
@@ -251,6 +323,20 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
             description: "Orchestration mode when using custom_agents (default: pipeline, or graph if edges provided).",
           },
           graph: GRAPH_SCHEMA,
+          rubric: RUBRIC_SCHEMA,
+          verifiers: {
+            type: "array",
+            items: VERIFIER_SCHEMA,
+            description: "Optional deterministic verifiers applied to the final output.",
+          },
+          preflight: {
+            type: "boolean",
+            description: "If true, runs a Pre-Flight Ambiguity Gate first to clarify critical missing constraints.",
+          },
+          scope: {
+            type: "string",
+            description: "Optional project/workspace scope tag for Knowledge Graph isolation.",
+          },
           outfit: { type: "string", enum: OUTFIT_SETS },
           title: { type: "string", description: "Optional short title." },
           context: { type: "string", description: "Optional extra background context or constraints." },
@@ -333,7 +419,142 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
             type: "number",
             minimum: 0,
             maximum: 10,
-            description: "Required in critic_loop critique turns: quality score from 0 to 10.",
+            description: "Numeric quality score (0–10) for critic_loop critique turns (auto-computed if rubric_scores is provided).",
+          },
+          rubric_scores: {
+            type: "object",
+            additionalProperties: { type: "number", minimum: 0, maximum: 10 },
+            description: "Per-dimension rubric scores (e.g. { accuracy: 8.5, completeness: 8, edge_cases: 7.5, clarity: 9 }). Solomon computes the weighted score and enforces axis minimums.",
+          },
+          issues: {
+            type: "array",
+            maxItems: 12,
+            description: "Concrete defects raised by Critic/Reviewer (blockers veto completion until resolved).",
+            items: {
+              type: "object",
+              required: ["problem"],
+              properties: {
+                id: { type: "string" },
+                severity: { type: "string", enum: ISSUE_SEVERITIES },
+                location: { type: "string" },
+                problem: { type: "string" },
+                fix_hint: { type: "string" },
+              },
+            },
+          },
+          issue_updates: {
+            type: "array",
+            description: "Critic verification status updates for previously raised issues.",
+            items: {
+              type: "object",
+              required: ["id", "status"],
+              properties: {
+                id: { type: "string" },
+                status: { type: "string", enum: ISSUE_STATUSES },
+                note: { type: "string" },
+              },
+            },
+          },
+          resolved_issues: {
+            type: "array",
+            description: "Producer accounting of how each open blocker/major issue was resolved on refinement rounds.",
+            items: {
+              type: "object",
+              required: ["id", "resolution"],
+              properties: {
+                id: { type: "string" },
+                resolution: { type: "string" },
+              },
+            },
+          },
+          checked_points: {
+            type: "array",
+            items: { type: "string" },
+            description: "Specific items actively verified by Critic (required when scoring >= 9.0 on round 1).",
+          },
+          claims: {
+            type: "array",
+            maxItems: 10,
+            description: "Key epistemic claims & assumptions for adversarial verification and anti-hallucination accounting.",
+            items: {
+              type: "object",
+              required: ["statement", "basis"],
+              properties: {
+                id: { type: "string" },
+                statement: { type: "string" },
+                basis: { type: "string", enum: CLAIM_BASES },
+                source: { type: "string" },
+                quote: { type: "string" },
+                file_path: { type: "string" },
+                risk_if_false: { type: "string", enum: CLAIM_RISKS },
+              },
+            },
+          },
+          claim_verdicts: {
+            type: "array",
+            description: "Critic/Skeptic verdicts attacking upstream claims in the Claim Ledger.",
+            items: {
+              type: "object",
+              required: ["id", "verdict"],
+              properties: {
+                id: { type: "string" },
+                verdict: { type: "string", enum: CLAIM_VERDICTS },
+                counter_example: { type: "string" },
+              },
+            },
+          },
+          calculations: {
+            type: "array",
+            description: "Explicit arithmetic calculations checked deterministically when math_audit verifier is enabled.",
+            items: {
+              type: "object",
+              required: ["expression", "claimed_result"],
+              properties: {
+                label: { type: "string" },
+                expression: { type: "string" },
+                claimed_result: { type: "number" },
+                tolerance: { type: "number" },
+              },
+            },
+          },
+          pairwise_comparisons: {
+            type: "array",
+            description: "Required on pairwise_judge turns in explore_prune mode: head-to-head option rankings.",
+            items: {
+              type: "object",
+              required: ["option_a", "option_b", "winner"],
+              properties: {
+                option_a: { type: "string" },
+                option_b: { type: "string" },
+                winner: { type: "string" },
+                scenario: { type: "string" },
+                reason: { type: "string" },
+              },
+            },
+          },
+          ambiguity: {
+            type: "string",
+            enum: ["low", "medium", "high"],
+            description: "Required on preflight turns: 'high' pauses once to ask clarifying_questions.",
+          },
+          clarifying_questions: {
+            type: "array",
+            items: { type: "string" },
+            description: "Up to 3 sharp clarifying questions when preflight ambiguity is 'high'.",
+          },
+          default_assumptions: {
+            type: "array",
+            items: { type: "string" },
+            description: "Default assumptions to use if the user chooses to proceed without answering.",
+          },
+          core_mechanism: {
+            type: "string",
+            description: "Distinct core mechanism label for explore_prune divergence branches.",
+          },
+          key_points: {
+            type: "array",
+            items: { type: "string" },
+            description: "Optional 2–5 concise bullet takeaways for compact downstream handoff.",
           },
           selected_agents: {
             type: "array",
@@ -354,6 +575,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
                 relation: { type: "string", enum: MEMORY_RELATIONS },
                 object: { type: "string", description: "Concise value, decision, constraint, or preference." },
                 object_type: { type: "string", enum: MEMORY_NODE_TYPES },
+                scope: { type: "string", description: "Optional project/workspace scope tag." },
                 evidence: { type: "string", description: "Optional short rationale (<= 160 chars)." },
               },
             },
@@ -361,12 +583,21 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         },
       },
       handler: async (args) => {
-        const { run, brief, waiting_approval } = engine.completeStep(args || {});
+        const { run, brief, waiting_approval, verification_failed } = engine.completeStep(args || {});
         return textResult(summarizeRunText(run, brief, waiting_approval), {
           run_id: run.run_id,
           status: run.status,
           waiting_approval: waiting_approval || null,
+          verification_failed: verification_failed || null,
           current_brief: brief,
+          quality: run.quality
+            ? {
+                open_issues: (run.quality.issue_ledger || []).filter((i) => i.status !== "fixed").length,
+                claims_tracked: (run.quality.claim_ledger || []).length,
+                verifiers_run: (run.quality.verifier_results || []).length,
+                pairwise: run.quality.pairwise || null,
+              }
+            : null,
           loop: run.loop
             ? {
                 round: run.loop.round,
@@ -515,6 +746,9 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           stage_theme: { type: "string", enum: STAGE_THEMES },
           outfit: { type: "string", enum: OUTFIT_SETS },
           debate_rounds: { type: "integer", minimum: 1, maximum: 3 },
+          preflight: { type: "boolean" },
+          rubric: RUBRIC_SCHEMA,
+          verifiers: { type: "array", items: VERIFIER_SCHEMA },
           loop: {
             type: "object",
             properties: {
@@ -616,6 +850,10 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
             type: "boolean",
             description: "Enable/disable Solomon's silent background Knowledge Graph (~/.solomon/memory/graph.json).",
           },
+          allow_command_verifiers: {
+            type: "boolean",
+            description: "Opt-in: allow allowlisted local command verifiers (npm test, node --test, tsc --noEmit, etc.). Disabled by default.",
+          },
         },
       },
       handler: async (args) => {
@@ -624,6 +862,46 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           `Đã cập nhật cài đặt Solomon: auto_mode=${settings.auto_mode}, default_team=${settings.default_team}, language=${settings.language}, outfit=${settings.outfit}.`,
           { settings, teams: store.listTeams() }
         );
+      },
+    },
+    {
+      name: "inspect_memory",
+      title: "Solomon: Xem bộ nhớ & quy tắc chất lượng",
+      description:
+        "Inspect facts and learned Quality Rules stored in Solomon's local Knowledge Graph (~/.solomon/memory/graph.json) ONLY when explicitly requested by the user (e.g. `/solomon memory [topic]`).",
+      stage: false,
+      readOnly: true,
+      inputSchema: {
+        type: "object",
+        properties: {
+          topic: {
+            type: "string",
+            description: "Optional topic or project scope filter.",
+          },
+        },
+      },
+      handler: async (args) => {
+        const info = store.memory.inspect(args?.topic || "");
+        const lines = [
+          `Bộ nhớ Solomon (${info.total_nodes} nút, ${info.total_edges} liên kết)${info.query ? ` — lọc theo "${info.query}"` : ""}:`,
+        ];
+        if (info.facts.length) {
+          lines.push("\nTri thức dự án & sở thích:");
+          for (const f of info.facts) {
+            const scopeTag = f.scope && f.scope !== "global" ? ` [scope:${f.scope}]` : "";
+            lines.push(`- ${f.from} [${f.relation_label}] ${f.to}${scopeTag}${f.evidence ? ` — ${f.evidence}` : ""}`);
+          }
+        }
+        if (info.quality_rules.length) {
+          lines.push("\nQuy tắc phòng lỗi lặp lại (Quality Rules cho Critic):");
+          for (const r of info.quality_rules) {
+            lines.push(`- ${r.to}${r.evidence ? ` (${r.evidence})` : ""}`);
+          }
+        }
+        if (!info.facts.length && !info.quality_rules.length) {
+          lines.push("Chưa có mục ghi nhớ nào phù hợp.");
+        }
+        return textResult(lines.join("\n"), info);
       },
     },
     {

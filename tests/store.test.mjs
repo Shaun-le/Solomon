@@ -11,7 +11,7 @@ function makeTempStore(env = {}) {
   return { dir, store };
 }
 
-test("store seeds 5 presets and defaults to smart auto_mode", () => {
+test("store seeds 6 presets and defaults to smart auto_mode", () => {
   const { dir, store } = makeTempStore({
     SOLOMON_AUTO_MODE: "${user_config.auto_mode}",
     SOLOMON_LANGUAGE: "${user_config.language}",
@@ -23,12 +23,13 @@ test("store seeds 5 presets and defaults to smart auto_mode", () => {
     assert.equal(settings.language, "vi");
 
     const teams = store.listTeams();
-    assert.equal(teams.length, 5);
+    assert.equal(teams.length, 6);
     assert.ok(teams.some((t) => t.id === "quick-trio"));
     assert.ok(teams.some((t) => t.id === "devils-council"));
     assert.ok(teams.some((t) => t.id === "critic-loop"));
     assert.ok(teams.some((t) => t.id === "code-squad"));
     assert.ok(teams.some((t) => t.id === "smart-router"));
+    assert.ok(teams.some((t) => t.id === "deep-explore"));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -48,14 +49,14 @@ test("store saves, duplicates, deletes custom teams and resets customized preset
       ],
     });
     assert.equal(custom.id, "doi-phap-ly-tai-chinh");
-    assert.equal(store.listTeams().length, 6);
+    assert.equal(store.listTeams().length, 7);
 
     store.saveSettings({ default_team: custom.id });
     assert.equal(store.getSettings().default_team, custom.id);
 
     const copy = store.duplicateTeam(custom.id, "Đội Copy");
     assert.equal(copy.id, "doi-copy");
-    assert.equal(store.listTeams().length, 7);
+    assert.equal(store.listTeams().length, 8);
 
     // Deleting active default_team falls back cleanly to quick-trio
     const delRes = store.deleteTeam(custom.id);

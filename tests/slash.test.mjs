@@ -67,6 +67,27 @@ test("parseSolomonCommand routes default goals, preset aliases, @team, plan, and
     action: "forget",
     topic: "FinTrack",
   });
+  assert.deepEqual(parseSolomonCommand("/solomon memory"), { action: "memory" });
+  assert.deepEqual(parseSolomonCommand("/solomon memory FinTrack"), {
+    action: "memory",
+    topic: "FinTrack",
+  });
+  assert.deepEqual(parseSolomonCommand("/solomon explore Thiết kế cache phân tán"), {
+    action: "summon",
+    team_id: "deep-explore",
+    goal: "Thiết kế cache phân tán",
+    auto_start: true,
+  });
+
+  // Codex `$solomon` skill invocation syntax
+  assert.deepEqual(parseSolomonCommand("$solomon"), { action: "help" });
+  assert.deepEqual(parseSolomonCommand("$solomon debate Postgres vs SQLite"), {
+    action: "summon",
+    team_id: "devils-council",
+    goal: "Postgres vs SQLite",
+    auto_start: true,
+  });
+  assert.deepEqual(parseSolomonCommand("$solomon studio"), { action: "studio" });
 });
 
 test("buildSlashPromptMessage generates clear MCP tool instructions", () => {

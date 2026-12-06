@@ -1759,11 +1759,13 @@
       settings_ok: "Đã cập nhật cài đặt",
       run_sent: "Đã bắt đầu chạy sân khấu",
       stop_sent: "Đã dừng phiên",
+      no_chat_surface: "Gõ /solomon (hoặc $solomon) trong khung chat để chạy agent",
       modes: {
         graph: "Đồ thị song song",
         pipeline: "Tuần tự",
         debate: "Tranh biện",
         critic_loop: "Vòng lặp chấm điểm",
+        explore_prune: "Khám phá & Lai ghép",
         auto_router: "Tự điều phối",
       },
     },
@@ -1825,11 +1827,13 @@
       settings_ok: "Settings updated",
       run_sent: "Stage run started",
       stop_sent: "Run stopped",
+      no_chat_surface: "Use /solomon (or $solomon) in chat to run agents",
       modes: {
         graph: "Parallel Graph",
         pipeline: "Sequential",
         debate: "Debate Council",
         critic_loop: "Critic Loop",
+        explore_prune: "Explore & Prune",
         auto_router: "Auto-Router",
       },
     },
@@ -1839,8 +1843,11 @@
   // 4. MCP Apps Bridge (JSON-RPC over postMessage)
   // ===========================================================================
   const POLL_MS = 900;
+  const IDLE_POLL_MS = 1800;
   let nextId = 1;
   const pendingRpc = new Map();
+  let hostCapabilities = null;
+  let followLatest = false;
   const isStandalone = window.parent === window;
   const send = msg => { if (!isStandalone) window.parent.postMessage(msg, "*"); };
   const request = (method, params) => new Promise((resolve, reject) => {
@@ -1851,9 +1858,19 @@
     setTimeout(() => { if (pendingRpc.delete(id)) reject(new Error("timeout: " + method)); }, 25000);
   });
   const notify = (method, params) => send({ jsonrpc: "2.0", method, params });
+  const canSendMessage = () => !hostCapabilities || Boolean(hostCapabilities.message);
+  function sendChatPrompt(text) {
+    if (canSendMessage()) {
+      request("ui/message", { role: "user", content: [{ type: "text", text }] }).catch(() => {});
+      return true;
+    }
+    notify("solomon/copy-prompt", { text });
+    return false;
+  }
 
   function applyContext(ctx) {
     if (!ctx) return;
+    if (typeof ctx.followLatest === "boolean") followLatest = ctx.followLatest;
     if (ctx.theme) {
       document.documentElement.dataset.theme = ctx.theme;
       if (payload) render(true);
@@ -2001,6 +2018,23 @@
     const agents = team.agents || [];
     if (!agents.length) return [];
     const edges = [];
+
+    if (team.mode === "explore_prune" && agents.length >= 3) {
+      const synth = agents.find(a => a.is_synthesizer) || agents[agents.length - 1];
+      let judge = agents.find(a => a.is_judge && a.id !== synth.id) || null;
+      if (!judge && agents.length >= 4) {
+        const cands = agents.filter(a => a.id !== synth.id);
+        judge = cands[cands.length - 1];
+      }
+      const explorers = agents.filter(a => a.id !== synth.id && (!judge || a.id !== judge.id));
+      for (const exp of explorers) {
+        edges.push({ from: "__input__", to: exp.id });
+        edges.push({ from: exp.id, to: (judge || synth).id });
+      }
+      if (judge) edges.push({ from: judge.id, to: synth.id });
+      edges.push({ from: synth.id, to: "__output__" });
+      return edges;
+    }
 
     if (team.mode === "debate") {
       const synth = agents.find(a => a.is_synthesizer) || agents[agents.length - 1];
@@ -2223,18 +2257,23 @@
     stopPoll();
     const run = payload && payload.run;
     if (activeView !== "stage") return;
-    if (!run || (run.status !== "running" && run.status !== "waiting_approval")) return;
-    pollTimer = setTimeout(pollOnce, POLL_MS);
+    const isActive = Boolean(run && (run.status === "running" || run.status === "waiting_approval"));
+    if (!isActive && !followLatest) return;
+    pollTimer = setTimeout(pollOnce, isActive ? POLL_MS : IDLE_POLL_MS);
   }
   async function pollOnce() {
     if (activeView !== "stage" || isStandalone) return;
     try {
+      const args = (!followLatest && activeRunId)
+        ? { run_id: activeRunId, tab: "stage" }
+        : { tab: "stage" };
       const res = await request("tools/call", {
         name: "get_stage_state",
-        arguments: activeRunId ? { run_id: activeRunId, tab: "stage" } : { tab: "stage" },
+        arguments: args,
       });
       if (res && res.structuredContent && activeView === "stage") {
         payload = res.structuredContent;
+        if (payload.run && payload.run.run_id) activeRunId = payload.run.run_id;
         render(false);
       }
     } catch { /* host busy */ }
@@ -2258,6 +2297,12 @@
         if (sc && (sc.teams || sc.run)) applyPayload(sc, { switchTab: true });
         break;
       }
+      case "ui/notifications/tool-input":
+        break;
+      case "ui/notifications/tool-cancelled":
+        busy = false;
+        render(false);
+        break;
       case "ui/notifications/host-context-changed":
         applyContext(m.params || {});
         break;
@@ -2885,7 +2930,7 @@
       <div class="field">
         <label>${esc(tr("team_mode"))}</label>
         <select data-team-field="mode">
-          ${["graph", "pipeline", "debate", "critic_loop", "auto_router"].map(m =>
+          ${["graph", "pipeline", "debate", "critic_loop", "explore_prune", "auto_router"].map(m =>
             `<option value="${m}" ${draft.mode === m ? "selected" : ""}>${esc(modes[m] || m)}</option>`
           ).join("")}
         </select>
@@ -3013,23 +3058,15 @@
           arguments: { run_id: run.run_id },
         });
         if (res && res.structuredContent) applyPayload(res.structuredContent);
-        request("ui/message", {
-          role: "user",
-          content: [{
-            type: "text",
-            text: `Tôi đã bấm Run trên sân khấu Solomon (run_id="${run.run_id}"). Hãy chạy trọn vẹn các lượt agent bằng step_complete (chỉ đặt trạng thái ngắn trong speech) rồi trình bày kết quả cuối cùng.`,
-          }],
-        }).catch(() => {});
-        showToast(tr("run_sent"));
+        const sent = sendChatPrompt(
+          `Tôi đã bấm Run trên sân khấu Solomon (run_id="${run.run_id}"). Hãy chạy trọn vẹn các lượt agent bằng step_complete (chỉ đặt trạng thái ngắn trong speech) rồi trình bày kết quả cuối cùng.`
+        );
+        showToast(tr(sent ? "run_sent" : "no_chat_surface"));
       } else if (team) {
-        request("ui/message", {
-          role: "user",
-          content: [{
-            type: "text",
-            text: `Hãy gọi summon_stage với team_id="${team.id}" cho yêu cầu hiện tại của tôi và chạy trọn vẹn đội hình trên sân khấu Solomon.`,
-          }],
-        }).catch(() => {});
-        showToast(tr("run_sent"));
+        const sent = sendChatPrompt(
+          `Hãy gọi summon_stage với team_id="${team.id}" cho yêu cầu hiện tại của tôi và chạy trọn vẹn đội hình trên sân khấu Solomon.`
+        );
+        showToast(tr(sent ? "run_sent" : "no_chat_surface"));
       }
     } catch (err) {
       showToast(String(err.message || err), true);
@@ -3345,7 +3382,8 @@
           : decision === "revise"
             ? `Tôi yêu cầu ${agentName} chỉnh sửa lại trên sân khấu Solomon (run_id="${runId}"). Hãy làm lại lượt đó theo góp ý mới rồi gọi step_complete.`
             : `Tôi đã dừng phiên sân khấu Solomon (${runId}).`;
-        request("ui/message", { role: "user", content: [{ type: "text", text: msg }] }).catch(() => {});
+        const sent = sendChatPrompt(msg);
+        if (!sent && decision !== "reject") showToast(tr("no_chat_surface"));
       } catch (err) {
         showToast(String(err.message || err), true);
       } finally {
@@ -3613,6 +3651,9 @@
       appCapabilities: {},
       protocolVersion: "2026-01-26",
     }).then(res => {
+      if (res && res.hostCapabilities && typeof res.hostCapabilities === "object") {
+        hostCapabilities = res.hostCapabilities;
+      }
       if (res && res.hostContext) applyContext(res.hostContext);
       notify("ui/notifications/initialized", {});
       return request("tools/call", { name: "get_stage_state", arguments: {} });

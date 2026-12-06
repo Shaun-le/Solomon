@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Solomon Auto-Sync Launcher for Claude Desktop / Claude Code.
+ * Solomon Auto-Sync Launcher for Claude Desktop, Claude Code, Google Antigravity, and OpenAI Codex.
  *
  * Before starting the MCP stdio server:
  * 1. If running inside a clean git checkout (e.g. ~/.solomon-plugin) and
  *    SOLOMON_AUTO_UPDATE is not disabled, attempts a fast `git pull --ff-only`
  *    with a short timeout (default 2500ms, never prompts, never writes to stdout).
  * 2. If new commits arrived (or server/ is missing), rebuilds server/ and
- *    refreshes ~/.claude/skills/solomon/SKILL.md silently.
+ *    silently refreshes installed host skills/plugin assets (Claude, Antigravity, Codex).
  * 3. Dynamically imports server/index.mjs (falling back to src/index.mjs) so
  *    updates apply immediately on the same startup.
  *
@@ -47,21 +47,67 @@ function runQuiet(cmd, args, { cwd = root, timeout = 2500 } = {}) {
   }).trim();
 }
 
+function writeIfChanged(targetPath, content, label) {
+  try {
+    const cur = fs.existsSync(targetPath) ? fs.readFileSync(targetPath) : null;
+    const nextBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+    if (!cur || !cur.equals(nextBuf)) {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, nextBuf);
+      log(`synced ${label} -> ${targetPath}`);
+    }
+  } catch (err) {
+    log(`${label} sync skipped: ${err?.message || err}`);
+  }
+}
+
 function syncSkillFile(repoRoot = root) {
   if (isDisabled(process.env.SOLOMON_SYNC_SKILL)) return;
   const skillSrc = path.join(repoRoot, "skills", "solomon", "SKILL.md");
   if (!fs.existsSync(skillSrc)) return;
-  const skillTarget = path.join(os.homedir(), ".claude", "skills", "solomon", "SKILL.md");
-  try {
-    const srcContent = fs.readFileSync(skillSrc, "utf8");
-    const curContent = fs.existsSync(skillTarget) ? fs.readFileSync(skillTarget, "utf8") : null;
-    if (curContent !== srcContent) {
-      fs.mkdirSync(path.dirname(skillTarget), { recursive: true });
-      fs.writeFileSync(skillTarget, srcContent, "utf8");
-      log(`synced /solomon skill -> ${skillTarget}`);
+  const srcContent = fs.readFileSync(skillSrc, "utf8");
+  const home = os.homedir();
+
+  // 1. Claude Desktop / Claude Code skill (always kept in sync)
+  writeIfChanged(
+    path.join(home, ".claude", "skills", "solomon", "SKILL.md"),
+    srcContent,
+    "Claude /solomon skill"
+  );
+
+  // 2. OpenAI Codex skill (synced if Codex is configured on this machine)
+  const codexRoot = process.env.CODEX_HOME
+    ? path.resolve(process.env.CODEX_HOME)
+    : path.join(home, ".codex");
+  const codexSkillTarget = path.join(codexRoot, "skills", "solomon", "SKILL.md");
+  if (fs.existsSync(codexSkillTarget) || fs.existsSync(path.join(codexRoot, "config.toml"))) {
+    writeIfChanged(codexSkillTarget, srcContent, "Codex $solomon skill");
+  }
+
+  // 3. Shared ~/.agents/skills/solomon (only if already installed there)
+  const agentsSkillTarget = path.join(home, ".agents", "skills", "solomon", "SKILL.md");
+  if (fs.existsSync(agentsSkillTarget)) {
+    writeIfChanged(agentsSkillTarget, srcContent, "shared agents skill");
+  }
+
+  // 4. Google Antigravity plugin bundle assets (if plugin is installed)
+  const agyPluginDir = process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR
+    ? path.resolve(process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR)
+    : path.join(home, ".gemini", "config", "plugins", "solomon");
+  if (fs.existsSync(path.join(agyPluginDir, "plugin.json"))) {
+    writeIfChanged(
+      path.join(agyPluginDir, "skills", "solomon", "SKILL.md"),
+      srcContent,
+      "Antigravity /solomon skill"
+    );
+    const iconSrc = path.join(repoRoot, "icon.png");
+    if (fs.existsSync(iconSrc)) {
+      writeIfChanged(
+        path.join(agyPluginDir, "assets", "icon.png"),
+        fs.readFileSync(iconSrc),
+        "Antigravity plugin icon"
+      );
     }
-  } catch (err) {
-    log(`skill sync skipped: ${err?.message || err}`);
   }
 }
 

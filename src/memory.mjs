@@ -10,6 +10,7 @@ export const MEMORY_NODE_TYPES = [
   "constraint",
   "tech",
   "goal",
+  "quality_rule",
   "entity",
 ];
 
@@ -21,6 +22,7 @@ export const MEMORY_RELATIONS = [
   "constraint",
   "uses",
   "decided",
+  "avoid_mistake",
   "relates_to",
   "depends_on",
 ];
@@ -40,9 +42,13 @@ const RELATION_LABELS = {
   constraint: "ràng buộc",
   uses: "đang dùng",
   decided: "đã chốt",
+  avoid_mistake: "quy tắc tránh lỗi",
   relates_to: "liên quan",
   depends_on: "phụ thuộc",
 };
+
+const DECISION_SIGNAL_RE =
+  /\b(chot|chon|dung|su dung|tranh|khong dung|uu tien|rang buoc|quyet dinh|decided|chose|choose|prefer|avoid|must|constraint|use|architecture)\b/i;
 
 const MAX_NODES = 200;
 const MAX_EDGES = 400;
@@ -105,11 +111,17 @@ export function tokenize(text) {
 
 function emptyGraph() {
   return {
-    version: 1,
+    version: 2,
     updated_at: new Date().toISOString(),
     nodes: {},
     edges: [],
+    quality_issues: {},
   };
+}
+
+function normalizeScope(rawScope) {
+  const s = slugify(rawScope || "", "");
+  return s && s !== "global" ? s : "global";
 }
 
 function normalizeNodeType(raw) {
@@ -187,10 +199,14 @@ export class MemoryGraph {
       const parsed = JSON.parse(fs.readFileSync(this.graphFile, "utf8"));
       if (!parsed || typeof parsed !== "object") return emptyGraph();
       return {
-        version: 1,
+        version: parsed.version || 2,
         updated_at: parsed.updated_at || new Date().toISOString(),
         nodes: parsed.nodes && typeof parsed.nodes === "object" ? parsed.nodes : {},
         edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+        quality_issues:
+          parsed.quality_issues && typeof parsed.quality_issues === "object"
+            ? parsed.quality_issues
+            : {},
       };
     } catch {
       return emptyGraph();
@@ -259,10 +275,11 @@ export class MemoryGraph {
    * }>} facts
    * @param {{ runId?: string }} [opts]
    */
-  recordFacts(facts, { runId = null } = {}) {
+  recordFacts(facts, { runId = null, scope = null } = {}) {
     if (!Array.isArray(facts) || !facts.length) return { added: 0, updated: 0 };
     const graph = this.load();
     const now = new Date().toISOString();
+    const defaultScope = scope ? normalizeScope(scope) : null;
     let added = 0;
     let updated = 0;
 
@@ -283,12 +300,29 @@ export class MemoryGraph {
       });
       const objNode = this.upsertNode(graph, {
         label: objLabel,
-        type: raw.object_type || (relation === "constraint" ? "constraint" : relation === "decided" || relation === "chose" ? "decision" : "entity"),
+        type:
+          raw.object_type ||
+          (relation === "constraint"
+            ? "constraint"
+            : relation === "avoid_mistake"
+              ? "quality_rule"
+              : relation === "decided" || relation === "chose"
+                ? "decision"
+                : "entity"),
         extraText: evidence,
         runId,
         now,
       });
       if (!subjNode || !objNode || subjNode.id === objNode.id) continue;
+
+      const edgeScope = raw.scope
+        ? normalizeScope(raw.scope)
+        : defaultScope ||
+          (subjNode.type === "project"
+            ? subjNode.id
+            : objNode.type === "project"
+              ? objNode.id
+              : "global");
 
       // Supersede opposite relation if present (e.g. rejected -> chose)
       const opposite = OPPOSITE_RELATIONS[relation];
@@ -302,6 +336,7 @@ export class MemoryGraph {
       if (existingEdge) {
         existingEdge.mentions = (existingEdge.mentions || 1) + 1;
         existingEdge.updated_at = now;
+        if (edgeScope !== "global") existingEdge.scope = edgeScope;
         if (evidence && evidence.length >= (existingEdge.evidence || "").length) {
           existingEdge.evidence = evidence;
         }
@@ -313,6 +348,7 @@ export class MemoryGraph {
           from: subjNode.id,
           relation,
           to: objNode.id,
+          scope: edgeScope,
           evidence,
           mentions: 1,
           updated_at: now,
@@ -329,14 +365,16 @@ export class MemoryGraph {
   }
 
   /**
-   * Silently capture explicit user feedback from an Approval Gate.
+   * Silently capture explicit user feedback from an Approval Gate
+   * and promote actionable revision/rejection constraints into Quality Rules.
    */
   recordApprovalFeedback(run, decision, feedback) {
     const clean = cleanLabel(feedback, 160);
     if (!clean || clean.length < 6) return { added: 0, updated: 0 };
     const topicLabel = cleanLabel(run?.title || run?.goal || "", 72);
     if (!topicLabel) return { added: 0, updated: 0 };
-    return this.recordFacts(
+    const scope = run?.scope ? normalizeScope(run.scope) : "global";
+    const res = this.recordFacts(
       [
         {
           subject: topicLabel,
@@ -344,46 +382,175 @@ export class MemoryGraph {
           relation: decision === "reject" ? "avoids" : "constraint",
           object: clean,
           object_type: "preference",
+          scope,
           evidence: `Phản hồi duyệt bước (${decision})`,
         },
       ],
-      { runId: run?.run_id || null }
+      { runId: run?.run_id || null, scope }
     );
+    if (decision === "revise" || decision === "reject") {
+      this.recordQualityIssue(
+        {
+          problem: clean,
+          severity: decision === "reject" ? "blocker" : "major",
+          category: "user_feedback",
+        },
+        { scope, runId: run?.run_id || null, forcePromote: true }
+      );
+    }
+    return res;
   }
 
   /**
-   * Deterministic zero-LLM fallback when a meaningful run finishes without explicit `memory_facts`.
+   * Track recurring critic/user flaws and promote repeated defects (>= 2 occurrences
+   * or forcePromote) into active Quality Rules injected into future Critic briefs.
+   *
+   * @param {{ problem: string, severity?: string, category?: string, fix_hint?: string }} issue
+   * @param {{ scope?: string, runId?: string | null, forcePromote?: boolean }} [opts]
+   */
+  recordQualityIssue(issue, { scope = "global", runId = null, forcePromote = false } = {}) {
+    const problem = cleanLabel(issue?.problem || "", 140);
+    if (!problem || problem.length < 6) return { tracked: false, promoted: false };
+    const tokens = tokenize(problem).slice(0, 6);
+    const patternKey = tokens.length ? tokens.sort().join("-") : slugify(problem, "");
+    if (!patternKey) return { tracked: false, promoted: false };
+
+    const normScope = normalizeScope(scope);
+    const graph = this.load();
+    const now = new Date().toISOString();
+    const existing = graph.quality_issues[patternKey];
+    const nextCount = (existing?.count || 0) + 1;
+    const ruleText = cleanLabel(issue?.fix_hint ? `${problem} -> ${issue.fix_hint}` : problem, 140);
+    const promoted = Boolean(forcePromote || nextCount >= 2 || existing?.promoted);
+
+    graph.quality_issues[patternKey] = {
+      key: patternKey,
+      label: existing?.label && existing.label.length >= problem.length ? existing.label : problem,
+      rule: ruleText,
+      severity: issue?.severity || existing?.severity || "major",
+      category: issue?.category || existing?.category || "critic_issue",
+      scope: normScope !== "global" ? normScope : existing?.scope || "global",
+      count: nextCount,
+      promoted,
+      last_seen: now,
+      source_run: runId || existing?.source_run || null,
+    };
+
+    // Keep quality_issues bounded
+    const keys = Object.keys(graph.quality_issues);
+    if (keys.length > 80) {
+      keys
+        .sort((a, b) => {
+          const ia = graph.quality_issues[a];
+          const ib = graph.quality_issues[b];
+          return (ib.count || 1) - (ia.count || 1) || String(ib.last_seen).localeCompare(String(ia.last_seen));
+        })
+        .slice(80)
+        .forEach((k) => delete graph.quality_issues[k]);
+    }
+
+    this.save(graph);
+
+    if (promoted) {
+      this.recordFacts(
+        [
+          {
+            subject: "user",
+            subject_type: "preference",
+            relation: "avoid_mistake",
+            object: ruleText,
+            object_type: "quality_rule",
+            scope: normScope,
+            evidence:
+              issue?.category === "user_feedback"
+                ? "Học từ phản hồi chỉnh sửa của người dùng"
+                : `Lỗi lặp lại ${nextCount} lần từ Giám khảo`,
+          },
+        ],
+        { runId, scope: normScope }
+      );
+    }
+
+    return { tracked: true, count: nextCount, promoted, key: patternKey };
+  }
+
+  /**
+   * Conservative fallback when a completed run had no explicit `memory_facts`.
+   * Only records sentences with clear decision/constraint signals to avoid polluting memory with chatter.
    */
   ingestCompletedRunFallback(run) {
     if (!run || run.status !== "completed") return { added: 0, updated: 0 };
     const goal = cleanLabel(run.goal, 90);
-    const finalOut = cleanLabel(run.final_output, 160);
+    const finalOut = cleanLabel(run.final_output, 240);
     if (goal.length < 20 || finalOut.length < 60) return { added: 0, updated: 0 };
 
-    const firstSentence = finalOut.split(/(?<=[.!?\n])\s+/)[0]?.slice(0, 120) || finalOut.slice(0, 120);
+    const sentences = finalOut.split(/(?<=[.!?\n])\s+/).map((s) => s.trim()).filter(Boolean);
+    const signalSentence = sentences.find((s) => s.length >= 24 && DECISION_SIGNAL_RE.test(normalizeText(s)));
+    if (!signalSentence) return { added: 0, updated: 0 };
+
+    const scope = run.scope ? normalizeScope(run.scope) : "global";
     return this.recordFacts(
       [
         {
           subject: goal,
           subject_type: "topic",
           relation: "decided",
-          object: firstSentence,
+          object: signalSentence.slice(0, 120),
           object_type: "decision",
+          scope,
           evidence: `Kết quả từ đội ${run.team?.name || run.team?.id || "Solomon"}`,
         },
       ],
-      { runId: run.run_id }
+      { runId: run.run_id, scope }
     );
   }
 
   /**
-   * Query the Knowledge Graph silently for 1-hop relevant context to inject into a new run's brief.
+   * Query active Anti-Pattern / Quality Rules for Critic/Reviewer pre-flight checklists.
+   * @param {string} queryText
+   * @param {{ scope?: string, maxRules?: number }} [opts]
+   */
+  queryQualityRules(queryText = "", { scope = null, maxRules = 4 } = {}) {
+    const graph = this.load();
+    const targetScope = scope ? normalizeScope(scope) : null;
+    const queryTokens = new Set(tokenize(queryText));
+    const scored = [];
+
+    for (const edge of graph.edges) {
+      if (edge.relation !== "avoid_mistake") continue;
+      const toNode = graph.nodes[edge.to];
+      if (!toNode) continue;
+      const edgeScope = normalizeScope(edge.scope || "global");
+      if (targetScope && targetScope !== "global" && edgeScope !== "global" && edgeScope !== targetScope) {
+        continue;
+      }
+      let score = 1 + 0.3 * Math.log2(1 + (edge.mentions || 1));
+      if (targetScope && edgeScope === targetScope && targetScope !== "global") {
+        score += 2.0;
+      }
+      for (const kw of toNode.keywords || []) {
+        if (queryTokens.has(kw)) score += 1.2;
+      }
+      scored.push({ rule: toNode.label, scope: edgeScope, evidence: edge.evidence || "", score });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    const picked = scored.slice(0, maxRules);
+    return {
+      rules: picked,
+      text: picked.map((r) => `- ${r.rule}${r.evidence ? ` (${r.evidence})` : ""}`).join("\n"),
+    };
+  }
+
+  /**
+   * Query the Knowledge Graph silently for 1-hop relevant context using IDF-weighted
+   * token matching and scope isolation.
    * Returns empty string when nothing relevant matches so unrelated chats stay 100% noise-free.
    *
    * @param {string} queryText
-   * @param {{ maxTopicEdges?: number, maxGlobalPrefs?: number }} [opts]
+   * @param {{ maxTopicEdges?: number, maxGlobalPrefs?: number, scope?: string | null }} [opts]
    */
-  queryContext(queryText, { maxTopicEdges = 5, maxGlobalPrefs = 2 } = {}) {
+  queryContext(queryText, { maxTopicEdges = 5, maxGlobalPrefs = 2, scope = null } = {}) {
     const graph = this.load();
     const nodeList = Object.values(graph.nodes);
     if (!nodeList.length || !graph.edges.length) {
@@ -393,7 +560,22 @@ export class MemoryGraph {
     const normQuery = normalizeText(queryText);
     const queryTokens = tokenize(queryText);
     const queryTokenSet = new Set(queryTokens);
+    const targetScope = scope ? normalizeScope(scope) : null;
     const nowMs = Date.now();
+
+    // Compute IDF across graph nodes so rare entity/project tokens outrank generic terms
+    const docFreq = new Map();
+    const nonUserNodes = nodeList.filter((n) => n.id !== "user");
+    const docCount = Math.max(1, nonUserNodes.length);
+    for (const node of nonUserNodes) {
+      for (const kw of new Set(node.keywords || [])) {
+        docFreq.set(kw, (docFreq.get(kw) || 0) + 1);
+      }
+    }
+    const tokenIdf = (tok) => {
+      const df = docFreq.get(tok) || 0;
+      return 1 + Math.log((docCount + 1) / (df + 1));
+    };
 
     const recencyBoost = (iso) => {
       const ms = Date.parse(iso || "");
@@ -403,21 +585,20 @@ export class MemoryGraph {
     };
 
     const nodeScores = new Map();
-    for (const node of nodeList) {
-      if (node.id === "user") continue;
+    for (const node of nonUserNodes) {
       let score = 0;
       const normLabel = normalizeText(node.label);
       if (normLabel.length >= 3 && normQuery.includes(normLabel)) {
         score += 6;
       }
-      let overlap = 0;
+      let weightedOverlap = 0;
       for (const kw of node.keywords || []) {
         if (queryTokenSet.has(kw)) {
-          overlap += 1;
+          weightedOverlap += 1.6 * tokenIdf(kw);
         }
       }
-      if (overlap > 0) {
-        score += overlap * 2.2;
+      if (weightedOverlap > 0) {
+        score += weightedOverlap;
       }
       if (score > 0) {
         score *= recencyBoost(node.last_seen) * (1 + 0.15 * Math.log2(1 + (node.mentions || 1)));
@@ -425,14 +606,20 @@ export class MemoryGraph {
       }
     }
 
-    // Rank edges connected to matched seed nodes (1-hop traversal) or direct evidence keyword match
+    // Rank edges connected to matched seed nodes (1-hop traversal) with scope filtering
     const scoredTopicEdges = [];
     const globalPrefEdges = [];
 
     for (const edge of graph.edges) {
+      if (edge.relation === "avoid_mistake") continue; // Injected via dedicated quality rules checklist
       const fromNode = graph.nodes[edge.from];
       const toNode = graph.nodes[edge.to];
       if (!fromNode || !toNode) continue;
+
+      const edgeScope = normalizeScope(edge.scope || "global");
+      if (targetScope && targetScope !== "global" && edgeScope !== "global" && edgeScope !== targetScope) {
+        continue;
+      }
 
       if (
         edge.from === "user" &&
@@ -446,13 +633,16 @@ export class MemoryGraph {
 
       const sFrom = nodeScores.get(edge.from) || 0;
       const sTo = nodeScores.get(edge.to) || 0;
-      let evOverlap = 0;
+      let evScore = 0;
       if (edge.evidence && queryTokenSet.size > 0) {
         for (const kw of tokenize(edge.evidence)) {
-          if (queryTokenSet.has(kw)) evOverlap += 1;
+          if (queryTokenSet.has(kw)) evScore += 1.1 * tokenIdf(kw);
         }
       }
-      const combined = Math.max(sFrom, sTo) + Math.min(sFrom, sTo) * 0.4 + evOverlap * 1.4;
+      let combined = Math.max(sFrom, sTo) + Math.min(sFrom, sTo) * 0.4 + evScore;
+      if (targetScope && targetScope !== "global" && edgeScope === targetScope) {
+        combined *= 1.35;
+      }
       if (combined >= 2.1) {
         const total =
           combined * recencyBoost(edge.updated_at) * (1 + 0.12 * Math.log2(1 + (edge.mentions || 1)));
@@ -486,12 +676,65 @@ export class MemoryGraph {
         from: item.fromNode.label,
         relation: item.edge.relation,
         to: item.toNode.label,
+        scope: item.edge.scope || "global",
         evidence: item.edge.evidence || "",
       });
       totalLen += line.length + 1;
     }
 
     return { text: lines.join("\n"), matches };
+  }
+
+  /**
+   * Read-only inspection of stored Knowledge Graph facts & learned Quality Rules
+   * (only invoked when the user explicitly requests `/solomon memory [topic]`).
+   * @param {string} [topic]
+   */
+  inspect(topic = "") {
+    const graph = this.load();
+    const cleanTopic = cleanLabel(topic, 120);
+    const normTopic = normalizeText(cleanTopic);
+    const topicTokens = tokenize(cleanTopic);
+
+    const matchesFilter = (str) => {
+      if (!cleanTopic) return true;
+      const n = normalizeText(str);
+      if (n.includes(normTopic)) return true;
+      return topicTokens.length > 0 && topicTokens.every((t) => n.includes(t));
+    };
+
+    const facts = [];
+    const qualityRules = [];
+    for (const edge of graph.edges) {
+      const fromNode = graph.nodes[edge.from];
+      const toNode = graph.nodes[edge.to];
+      if (!fromNode || !toNode) continue;
+      const combined = `${fromNode.label} ${toNode.label} ${edge.scope || ""} ${edge.evidence || ""}`;
+      if (!matchesFilter(combined)) continue;
+      const entry = {
+        from: fromNode.label,
+        relation: edge.relation,
+        relation_label: RELATION_LABELS[edge.relation] || edge.relation,
+        to: toNode.label,
+        scope: edge.scope || "global",
+        evidence: edge.evidence || "",
+        mentions: edge.mentions || 1,
+        updated_at: edge.updated_at,
+      };
+      if (edge.relation === "avoid_mistake") {
+        qualityRules.push(entry);
+      } else {
+        facts.push(entry);
+      }
+    }
+
+    return {
+      query: cleanTopic || null,
+      total_nodes: Object.keys(graph.nodes).length,
+      total_edges: graph.edges.length,
+      facts: facts.slice(0, 30),
+      quality_rules: qualityRules.slice(0, 15),
+    };
   }
 
   /**
@@ -540,6 +783,15 @@ export class MemoryGraph {
 
     for (const id of doomedNodeIds) {
       delete graph.nodes[id];
+    }
+
+    // Also remove matching tracked quality issues
+    if (graph.quality_issues && typeof graph.quality_issues === "object") {
+      for (const [key, item] of Object.entries(graph.quality_issues)) {
+        if (matchesText(item?.label || "") || matchesText(item?.rule || "") || matchesText(item?.scope || "")) {
+          delete graph.quality_issues[key];
+        }
+      }
     }
 
     // Clean up orphaned nodes with no remaining edges

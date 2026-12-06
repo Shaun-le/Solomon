@@ -104,7 +104,14 @@ export const LOGO_THEMES = [
   "office",
 ];
 
-export const TEAM_MODES = ["pipeline", "debate", "critic_loop", "auto_router", "graph"];
+export const TEAM_MODES = [
+  "pipeline",
+  "debate",
+  "critic_loop",
+  "auto_router",
+  "graph",
+  "explore_prune",
+];
 export const AUTO_MODES = ["smart", "always", "manual"];
 export const STAGE_THEMES = ["studio", "arena", "lab", "minimal"];
 export const LANGUAGES = ["vi", "en"];
@@ -299,15 +306,21 @@ export function normalizeAgent(raw, index = 0) {
     bot.eye = rawBot.eye.trim();
   }
 
+  const verify_after = normalizeVerifierListLight(raw.verify_after);
+
   return {
     id,
     name: name.slice(0, 60),
     role,
     prompt: prompt.slice(0, 4000),
     output_hint: String(raw.output_hint || "").trim().slice(0, 400),
+    prior_lens: String(raw.prior_lens || "").trim().slice(0, 200),
     approval_after: Boolean(raw.approval_after),
     is_critic: Boolean(raw.is_critic),
     is_synthesizer: Boolean(raw.is_synthesizer),
+    is_judge: Boolean(raw.is_judge),
+    is_preflight: Boolean(raw.is_preflight),
+    ...(verify_after.length ? { verify_after } : {}),
     bot,
   };
 }
@@ -394,12 +407,24 @@ export function normalizeTeam(raw, opts = {}) {
   if (mode === "debate" && !agents.some((a) => a.is_synthesizer)) {
     agents[agents.length - 1].is_synthesizer = true;
   }
+  if (mode === "explore_prune") {
+    if (!agents.some((a) => a.is_synthesizer)) {
+      agents[agents.length - 1].is_synthesizer = true;
+    }
+    if (agents.length >= 4 && !agents.some((a) => a.is_judge)) {
+      const synthIdx = agents.findIndex((a) => a.is_synthesizer);
+      const judgeIdx = synthIdx === agents.length - 1 ? agents.length - 2 : agents.length - 1;
+      if (judgeIdx >= 0 && agents[judgeIdx]) agents[judgeIdx].is_judge = true;
+    }
+  }
 
   const rawLoop = raw.loop && typeof raw.loop === "object" ? raw.loop : {};
   const maxRounds = clampInt(rawLoop.max_rounds, 1, 5, mode === "critic_loop" ? 3 : 1);
   const targetScore = clampNumber(rawLoop.target_score, 1, 10, 8.5);
   const debateRounds = clampInt(raw.debate_rounds, 1, 3, 1);
   const graph = normalizeGraph(raw.graph, agents);
+  const rubric = normalizeRubricLight(raw.rubric);
+  const verifiers = normalizeVerifierListLight(raw.verifiers);
 
   return {
     id,
@@ -410,6 +435,9 @@ export function normalizeTeam(raw, opts = {}) {
     stage_theme,
     outfit,
     debate_rounds: debateRounds,
+    preflight: Boolean(raw.preflight),
+    ...(rubric ? { rubric } : {}),
+    ...(verifiers.length ? { verifiers } : {}),
     loop: {
       max_rounds: maxRounds,
       target_score: targetScore,
@@ -439,7 +467,56 @@ export function normalizeSettings(raw = {}) {
     logo_theme: LOGO_THEMES.includes(s.logo_theme) ? s.logo_theme : "auto",
     show_prompts: Boolean(s.show_prompts),
     memory_enabled: s.memory_enabled === undefined ? true : Boolean(s.memory_enabled),
+    allow_command_verifiers: Boolean(s.allow_command_verifiers),
   };
+}
+
+const VALID_VERIFIER_KINDS = new Set([
+  "constraints",
+  "math_audit",
+  "code_syntax",
+  "grounding",
+  "command",
+]);
+
+function normalizeVerifierListLight(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list.slice(0, 6)) {
+    if (typeof item === "string") {
+      const k = item.trim().toLowerCase();
+      if (VALID_VERIFIER_KINDS.has(k)) out.push({ kind: k, max_retries: 2 });
+    } else if (item && typeof item === "object") {
+      const k = String(item.kind || item.type || "").trim().toLowerCase();
+      if (VALID_VERIFIER_KINDS.has(k)) {
+        out.push({ ...item, kind: k });
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeRubricLight(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const dims = [];
+  const seen = new Set();
+  for (let i = 0; i < raw.length && dims.length < 8; i += 1) {
+    const d = raw[i];
+    if (!d || typeof d !== "object") continue;
+    const id = slugify(d.id || d.name || d.label || `dim-${i + 1}`, `dim-${i + 1}`);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const weight = Number.isFinite(Number(d.weight)) && Number(d.weight) > 0 ? Number(d.weight) : 1;
+    dims.push({
+      id,
+      label: String(d.label || d.name || id).trim().slice(0, 64),
+      weight,
+      min: clampNumber(d.min, 0, 10, 6.5),
+    });
+  }
+  if (!dims.length) return null;
+  const total = dims.reduce((acc, d) => acc + d.weight, 0) || 1;
+  return dims.map((d) => ({ ...d, weight: Math.round((d.weight / total) * 1000) / 1000 }));
 }
 
 /**

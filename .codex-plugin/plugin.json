@@ -1,0 +1,14 @@
+{
+  "name": "solomon",
+  "version": "2.0.0",
+  "description": "Minimalist animated multi-agent stage & visual workflow canvas (MCP Server + MCP App) — parallel graphs, debate councils, critic-refiner loops, and auto-router.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "extensions": {
+    "com.openai": {
+      "presentation": {
+        "icon": "./icon.png"
+      }
+    }
+  }
+}

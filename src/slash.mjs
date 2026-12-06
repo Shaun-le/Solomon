@@ -15,6 +15,9 @@ export const SLASH_TEAM_ALIASES = {
   review: "code-squad",
   router: "smart-router",
   smart: "smart-router",
+  explore: "deep-explore",
+  "kham-pha": "deep-explore",
+  tot: "deep-explore",
   trio: "quick-trio",
   quick: "quick-trio",
 };
@@ -79,6 +82,10 @@ export function parseSolomonCommand(rawInput) {
   if (cmd === "stop" || cmd === "cancel") {
     const runId = rest ? rest.split(/\s+/)[0] : undefined;
     return runId ? { action: "stop", run_id: runId } : { action: "stop" };
+  }
+
+  if (cmd === "memory" || cmd === "mem" || cmd === "remembered") {
+    return rest ? { action: "memory", topic: rest } : { action: "memory" };
   }
 
   if (cmd === "forget" || cmd === "clear-memory") {
@@ -161,6 +168,11 @@ export function buildSlashPromptMessage(rawInput, teams = []) {
     return `Hãy gọi \`cancel_run\`${runHint} để dừng phiên sân khấu Solomon hiện tại.`;
   }
 
+  if (parsed.action === "memory") {
+    const topicHint = parsed.topic ? ` với topic="${parsed.topic}"` : "";
+    return `Hãy gọi \`inspect_memory\`${topicHint} để hiển thị ngắn gọn các tri thức và quy tắc phòng lỗi Solomon đang ghi nhớ.`;
+  }
+
   if (parsed.action === "forget") {
     const topicHint = parsed.topic ? ` với topic="${parsed.topic}"` : " (không truyền topic để xoá toàn bộ)";
     return `Hãy gọi \`forget_memory\`${topicHint} để xoá dữ liệu khỏi bộ nhớ đồ thị tri thức ngầm của Solomon.`;
@@ -187,12 +199,13 @@ export function buildSlashPromptMessage(rawInput, teams = []) {
     "- `/solomon <mục tiêu>` — triệu tập đội mặc định",
     "- `/solomon debate <chủ đề>` — Hội đồng Tranh biện (`devils-council`)",
     "- `/solomon loop <nội dung>` — Vòng lặp Viết & Chấm điểm (`critic-loop`)",
+    "- `/solomon explore <mục tiêu>` — Khám phá 3 nhánh, Đấu cặp & Lai ghép (`deep-explore`)",
     "- `/solomon code <yêu cầu>` — Đội Kỹ thuật & Review (`code-squad`)",
     "- `/solomon router <yêu cầu>` — Điều phối Thông minh (`smart-router`)",
     "- `/solomon plan [@đội] <mục tiêu>` — mở sân khấu sẵn sàng để chỉnh trên Canvas trước khi bấm `Run`",
     "- `/solomon @<team_id> <mục tiêu>` — chọn trực tiếp một đội bất kỳ",
     "- `/solomon studio` — mở Canvas tuỳ chỉnh đội hình & trang phục",
-    "- `/solomon teams` / `/solomon view` / `/solomon stop` / `/solomon forget [chủ đề]`",
+    "- `/solomon teams` / `/solomon view` / `/solomon stop` / `/solomon memory [chủ đề]` / `/solomon forget [chủ đề]`",
     `Các đội hiện có: ${teamIds}.`,
   ].join("\n");
 }

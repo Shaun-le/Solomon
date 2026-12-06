@@ -30,8 +30,18 @@ test("MCP protocol exposes tools, prompts, smart instructions, and valid MCP App
     const listed = await proto.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const tools = listed.result.tools;
     const summon = tools.find((t) => t.name === "summon_stage");
+    const viewStage = tools.find((t) => t.name === "view_stage");
+    const openStudio = tools.find((t) => t.name === "open_studio");
     const stateTool = tools.find((t) => t.name === "get_stage_state");
     assert.equal(summon._meta.ui.resourceUri, STAGE_URI);
+    assert.equal(summon._meta["com.google.antigravity/ui"], undefined);
+    assert.deepEqual(viewStage._meta["com.google.antigravity/ui"].entrypoints, [
+      { type: "aux_pane", title: "Solomon Stage" },
+      { type: "global", title: "Solomon" },
+    ]);
+    assert.deepEqual(openStudio._meta["com.google.antigravity/ui"].entrypoints, [
+      { type: "aux_pane", title: "Solomon Canvas" },
+    ]);
     assert.deepEqual(stateTool._meta.ui.visibility, ["app"]);
 
     const resRead = await proto.handleMessage({
@@ -122,6 +132,41 @@ test("stdio server handles end-to-end JSON-RPC session", async () => {
 
     child.stdin.end();
     await new Promise((resolve) => child.on("exit", resolve));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("StageEngine syncDisk reloads live updates written by a separate MCP process", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-disksync-"));
+  try {
+    const cliStore = new SolomonStore({ dataDir: dir });
+    const cliEngine = new StageEngine(cliStore);
+
+    const webStore = new SolomonStore({ dataDir: dir });
+    const webEngine = new StageEngine(webStore, { syncDisk: true });
+
+    // Before any run exists
+    assert.equal(webEngine.getAppPayload().run, null);
+
+    // Codex CLI process starts a run
+    const { run } = cliEngine.startRun({ goal: "Compare Bun and Node", team_id: "quick-trio" });
+    const snap1 = webEngine.getAppPayload();
+    assert.equal(snap1.run.run_id, run.run_id);
+    assert.equal(snap1.run.status, "running");
+    assert.equal(snap1.run.active_agent_id, "analyst");
+
+    // Codex CLI process completes first step
+    cliEngine.completeStep({
+      run_id: run.run_id,
+      agent_id: "analyst",
+      speech: "Đã phân tích",
+      output: "Phân tích Bun vs Node chi tiết.",
+    });
+
+    const snap2 = webEngine.getAppPayload();
+    assert.equal(snap2.run.agent_states.analyst.status, "done");
+    assert.equal(snap2.run.active_agent_id, "critic");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

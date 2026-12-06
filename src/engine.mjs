@@ -1,5 +1,19 @@
 import crypto from "node:crypto";
-import { normalizeTeam, OUTFIT_SETS } from "./types.mjs";
+import {
+  applyClaimVerdicts,
+  attachProducerResolutions,
+  buildClaimAttackQueue,
+  buildSynthesisEpistemicSummary,
+  DEFAULT_CRITIC_RUBRIC,
+  evaluateCritique,
+  evaluatePairwiseRankings,
+  isBetterQualityTuple,
+  normalizeRubric,
+  recordClaims,
+  validateProducerResolution,
+} from "./quality.mjs";
+import { normalizeTeam, OUTFIT_SETS, slugify } from "./types.mjs";
+import { normalizeVerifiers, runVerifiers } from "./verifier.mjs";
 
 const MAX_FEED = 60;
 
@@ -113,6 +127,11 @@ export class StageEngine {
     stage_theme,
     outfit,
     graph,
+    rubric,
+    verifiers,
+    preflight,
+    scope,
+    cwd,
     auto_start = true,
   }) {
     const cleanGoal = String(goal || "").trim();
@@ -134,6 +153,9 @@ export class StageEngine {
           stage_theme: stage_theme || settings.stage_theme || "minimal",
           outfit: OUTFIT_SETS.includes(outfit) ? outfit : settings.outfit || "default",
           graph,
+          rubric,
+          verifiers,
+          preflight: Boolean(preflight),
           agents: custom_agents,
         },
         { builtin: false }
@@ -144,13 +166,16 @@ export class StageEngine {
       if (!team) {
         throw new Error(`Không tìm thấy đội "${targetId}".`);
       }
-      if (stage_theme || outfit || graph) {
+      if (stage_theme || outfit || graph || rubric || verifiers || preflight !== undefined) {
         team = normalizeTeam(
           {
             ...team,
             stage_theme: stage_theme || team.stage_theme,
             outfit: OUTFIT_SETS.includes(outfit) ? outfit : team.outfit,
             graph: graph || team.graph,
+            rubric: rubric || team.rubric,
+            verifiers: verifiers || team.verifiers,
+            preflight: preflight !== undefined ? Boolean(preflight) : team.preflight,
           },
           { builtin: team.builtin }
         );
@@ -159,17 +184,30 @@ export class StageEngine {
 
     const now = new Date().toISOString();
     const runId = this.newRunId();
+    const preflightEnabled = preflight !== undefined ? Boolean(preflight) : Boolean(team.preflight);
+    const runScope = scope ? slugify(scope, "global") : "global";
     const agentStates = this.initAgentStates(team.agents, now);
-    const queue = this.buildInitialQueue(team);
+    const queue = this.buildInitialQueue(team, { preflight: preflightEnabled });
 
-    // Silent background Knowledge Graph lookup (never rendered in UI)
+    // Silent background Knowledge Graph & Quality Rules lookup (never rendered in UI)
     let memoryContext = "";
+    let qualityRulesContext = "";
     if (settings.memory_enabled !== false && this.store.memory) {
       try {
-        const mem = this.store.memory.queryContext(`${cleanGoal} ${context || ""}`);
+        const query = `${cleanGoal} ${context || ""}`;
+        const mem = this.store.memory.queryContext(query, {
+          scope: runScope !== "global" ? runScope : null,
+        });
         memoryContext = mem.text || "";
+        if (typeof this.store.memory.queryQualityRules === "function") {
+          const qr = this.store.memory.queryQualityRules(query, {
+            scope: runScope !== "global" ? runScope : null,
+          });
+          qualityRulesContext = qr.text || "";
+        }
       } catch {
         memoryContext = "";
+        qualityRulesContext = "";
       }
     }
 
@@ -178,7 +216,11 @@ export class StageEngine {
       title: String(title || cleanGoal).slice(0, 120),
       goal: cleanGoal,
       context: String(context || "").trim().slice(0, 6000),
+      scope: runScope,
+      cwd: cwd ? String(cwd) : null,
+      preflight_enabled: preflightEnabled,
       memory_context: memoryContext,
+      quality_rules_context: qualityRulesContext,
       memory_recorded: false,
       team,
       status: auto_start === false ? "ready" : "running",
@@ -191,6 +233,14 @@ export class StageEngine {
       pending_approval: null,
       revision_feedback: null,
       selected_specialists: null,
+      verifier_retries: {},
+      quality: {
+        issue_ledger: [],
+        claim_ledger: [],
+        verifier_results: [],
+        pairwise: null,
+        preflight: null,
+      },
       loop: {
         round: 1,
         max_rounds: team.loop?.max_rounds || 1,
@@ -198,6 +248,7 @@ export class StageEngine {
         best_score: null,
         best_round: null,
         best_output: "",
+        best_quality_tuple: null,
         stop_reason: null,
         history: [],
       },
@@ -259,6 +310,14 @@ export class StageEngine {
     run.selected_specialists = null;
     run.history = [];
     run.final_output = "";
+    run.verifier_retries = {};
+    run.quality = {
+      issue_ledger: [],
+      claim_ledger: [],
+      verifier_results: [],
+      pairwise: null,
+      preflight: null,
+    };
     run.loop = {
       round: 1,
       max_rounds: run.team.loop?.max_rounds || 1,
@@ -266,11 +325,12 @@ export class StageEngine {
       best_score: null,
       best_round: null,
       best_output: "",
+      best_quality_tuple: null,
       stop_reason: null,
       history: [],
     };
     run.agent_states = this.initAgentStates(run.team.agents, now);
-    run.queue = this.buildInitialQueue(run.team);
+    run.queue = this.buildInitialQueue(run.team, { preflight: Boolean(run.preflight_enabled) });
     this.pushFeed(run, {
       kind: "start",
       text: `Bắt đầu chạy ${run.team.name}`,
@@ -316,7 +376,7 @@ export class StageEngine {
     if (run.status === "ready" || run.status === "cancelled" || run.status === "completed") {
       const now = new Date().toISOString();
       run.agent_states = this.initAgentStates(team.agents, now);
-      run.queue = this.buildInitialQueue(team);
+      run.queue = this.buildInitialQueue(team, { preflight: Boolean(run.preflight_enabled ?? team.preflight) });
       run.cursor = 0;
       run.handoff = null;
       run.pending_approval = null;
@@ -344,11 +404,55 @@ export class StageEngine {
     return run;
   }
 
-  buildInitialQueue(team) {
+  buildInitialQueue(team, { preflight = false } = {}) {
+    const agents = team.agents;
+    const usePreflight = Boolean(preflight || team.preflight);
+    const preflightAgent = agents.find((a) => a.is_preflight) || agents[0];
+    const baseQueue = this.buildModeQueue(team);
+
+    if (usePreflight && preflightAgent) {
+      const shifted = baseQueue.map((item) => ({
+        ...item,
+        wave: (item.wave ?? 0) + 1,
+      }));
+      return [
+        {
+          agent_id: preflightAgent.id,
+          phase: "preflight",
+          round: 0,
+          wave: 0,
+          done: false,
+        },
+        ...shifted,
+      ];
+    }
+    return baseQueue;
+  }
+
+  buildModeQueue(team) {
     const agents = team.agents;
 
     if (team.mode === "graph" && team.graph && Array.isArray(team.graph.edges) && team.graph.edges.length) {
       return this.buildGraphWavesQueue(agents, team.graph.edges);
+    }
+
+    if (team.mode === "explore_prune") {
+      const synth = agents.find((a) => a.is_synthesizer) || agents[agents.length - 1];
+      let judge = agents.find((a) => a.is_judge && a.id !== synth.id) || null;
+      if (!judge && agents.length >= 4) {
+        const candidates = agents.filter((a) => a.id !== synth.id);
+        judge = candidates[candidates.length - 1];
+      }
+      const explorers = agents.filter((a) => a.id !== synth.id && (!judge || a.id !== judge.id));
+      const actualExplorers = explorers.length ? explorers : [agents[0]];
+      const actualJudge = judge || synth;
+      const q = [];
+      for (const exp of actualExplorers) {
+        q.push({ agent_id: exp.id, phase: "explore", round: 1, wave: 0, done: false });
+      }
+      q.push({ agent_id: actualJudge.id, phase: "pairwise_judge", round: 1, wave: 1, done: false });
+      q.push({ agent_id: synth.id, phase: "crossover", round: 1, wave: 2, done: false });
+      return q;
     }
 
     if (team.mode === "debate") {
@@ -491,12 +595,20 @@ export class StageEngine {
 
   defaultThinkingLabel(phase) {
     switch (phase) {
+      case "preflight":
+        return "Đang rà soát đề bài";
       case "route":
         return "Đang điều phối";
       case "opening":
         return "Đang lập luận";
       case "rebuttal":
         return "Đang phản biện";
+      case "explore":
+        return "Đang khám phá nhánh";
+      case "pairwise_judge":
+        return "Đang so sánh cặp";
+      case "crossover":
+        return "Đang lai ghép tối ưu";
       case "synthesis":
       case "synthesize":
         return "Đang tổng hợp";
@@ -535,11 +647,50 @@ export class StageEngine {
 
   // ------------------------------------------------------------ step complete
 
+  ensureQualityState(run) {
+    if (!run.quality || typeof run.quality !== "object") {
+      run.quality = {
+        issue_ledger: [],
+        claim_ledger: [],
+        verifier_results: [],
+        pairwise: null,
+        preflight: null,
+      };
+    }
+    if (!Array.isArray(run.quality.issue_ledger)) run.quality.issue_ledger = [];
+    if (!Array.isArray(run.quality.claim_ledger)) run.quality.claim_ledger = [];
+    if (!Array.isArray(run.quality.verifier_results)) run.quality.verifier_results = [];
+    if (!run.verifier_retries || typeof run.verifier_retries !== "object") run.verifier_retries = {};
+    return run.quality;
+  }
+
   /**
-   * Complete an active agent's turn (supports both sequential and parallel-wave execution),
-   * apply routing / scoring / approval rules, and return the updated run + next brief.
+   * Complete an active agent's turn (supports sequential, parallel-wave, debate,
+   * rubric-gated critic_loop, explore_prune, preflight, claim ledgers, and deterministic verifiers).
    */
-  completeStep({ run_id, agent_id, speech, output, score, selected_agents, memory_facts }) {
+  completeStep({
+    run_id,
+    agent_id,
+    speech,
+    output,
+    score,
+    selected_agents,
+    memory_facts,
+    key_points,
+    rubric_scores,
+    issues,
+    issue_updates,
+    resolved_issues,
+    checked_points,
+    claims,
+    claim_verdicts,
+    calculations,
+    pairwise_comparisons,
+    ambiguity,
+    clarifying_questions,
+    default_assumptions,
+    core_mechanism,
+  }) {
     const run = this.getRun(run_id);
     if (!run) throw new Error(`Không tìm thấy phiên "${run_id}".`);
     if (run.status === "waiting_approval") {
@@ -584,10 +735,107 @@ export class StageEngine {
       throw new Error("Cần truyền `output` (kết quả thực tế của agent này).");
     }
 
+    const quality = this.ensureQualityState(run);
+    const settings = this.store.getSettings();
+
+    // P2: Enforce open blocker issue resolution on producer refinement rounds
+    if (run.team.mode === "critic_loop" && turn.phase === "produce" && turn.round > 1) {
+      const resCheck = validateProducerResolution({
+        issueLedger: quality.issue_ledger,
+        resolvedIssues: resolved_issues,
+      });
+      if (!resCheck.valid) {
+        throw new Error(resCheck.error);
+      }
+    }
+
+    // P2: Pre-validate critique turns before mutating state (anti-sycophancy + weighted rubric)
+    let critiqueEval = null;
+    if (run.team.mode === "critic_loop" && turn.phase === "critique") {
+      critiqueEval = evaluateCritique({
+        rubric: run.team.rubric,
+        rubricScores: rubric_scores,
+        rawScore: score,
+        issues,
+        issueUpdates: issue_updates,
+        checkedPoints: checked_points,
+        targetScore: run.loop.target_score,
+        round: turn.round,
+        issueLedger: quality.issue_ledger,
+      });
+      if (!critiqueEval.valid) {
+        throw new Error(critiqueEval.error);
+      }
+    }
+
+    // P3: Run deterministic verifiers attached to this agent (or team-level verifiers on final step)
+    const undoneCount = run.queue.filter((q) => !q.done).length;
+    const isFinalQueueStep =
+      undoneCount === 1 &&
+      turn.phase !== "route" &&
+      turn.phase !== "preflight" &&
+      !(run.team.mode === "critic_loop" && turn.phase === "critique" && critiqueEval && !critiqueEval.passed && turn.round < run.loop.max_rounds);
+
+    const attachedVerifiers = normalizeVerifiers([
+      ...(Array.isArray(agent.verify_after) ? agent.verify_after : []),
+      ...(isFinalQueueStep && Array.isArray(run.team.verifiers) ? run.team.verifiers : []),
+    ]);
+
+    if (attachedVerifiers.length && turn.phase !== "preflight") {
+      const verRes = runVerifiers({
+        verifiers: attachedVerifiers,
+        output: cleanOutput,
+        claims: Array.isArray(claims) ? claims : [],
+        calculations: Array.isArray(calculations) ? calculations : [],
+        context: run.context || "",
+        settings,
+        cwd: run.cwd || null,
+      });
+
+      const retryKey = `${turnIndex}:${agent.id}`;
+      const priorRetries = run.verifier_retries[retryKey] || 0;
+      quality.verifier_results.push({
+        step_index: turnIndex,
+        agent_id: agent.id,
+        passed: verRes.passed,
+        attempt: priorRetries + 1,
+        failures: verRes.failures,
+        at: new Date().toISOString(),
+      });
+
+      if (!verRes.passed && priorRetries < (verRes.max_retries ?? 2)) {
+        run.verifier_retries[retryKey] = priorRetries + 1;
+        const failLines = verRes.failures.map((f) => `- [${f.kind}] ${f.message}`).join("\n");
+        run.revision_feedback = `KIỂM CHỨNG TẤT ĐỊNH THẤT BẠI (lần ${priorRetries + 1}/${verRes.max_retries}): Hãy sửa chính xác các lỗi sau rồi gọi lại \`step_complete\`:\n${failLines}`;
+        st.status = "running";
+        st.speech = "Đang sửa lỗi kiểm chứng";
+        st.updated_at = new Date().toISOString();
+        this.pushFeed(run, {
+          kind: "verify_fail",
+          agent_id: agent.id,
+          agent_name: agent.name,
+          text: `Kiểm chứng thất bại (${verRes.failures.length} lỗi) — đang tự sửa`,
+        });
+        this.persist(run);
+        return {
+          run,
+          brief: this.buildCurrentBrief(run),
+          verification_failed: verRes,
+        };
+      }
+      run.verifier_retries[retryKey] = 0;
+    }
+
     const numericScore =
-      score !== undefined && score !== null && !Number.isNaN(Number(score))
-        ? Math.max(0, Math.min(10, Math.round(Number(score) * 10) / 10))
-        : null;
+      critiqueEval !== null
+        ? critiqueEval.computed_score
+        : score !== undefined && score !== null && !Number.isNaN(Number(score))
+          ? Math.max(0, Math.min(10, Math.round(Number(score) * 10) / 10))
+          : null;
+
+    const cleanKeyPoints = Array.isArray(key_points)
+      ? key_points.map((k) => String(k || "").trim().slice(0, 180)).filter(Boolean).slice(0, 6)
+      : [];
 
     const now = new Date().toISOString();
     st.speech = cleanSpeech;
@@ -596,6 +844,24 @@ export class StageEngine {
     if (numericScore !== null) st.score = numericScore;
     st.notes = [...(st.notes || []).slice(-7), cleanSpeech];
     st.updated_at = now;
+
+    // P2: Record producer issue resolutions, claims, and claim verdicts
+    if (resolved_issues) {
+      attachProducerResolutions(quality.issue_ledger, resolved_issues, turn.round);
+    }
+    if (Array.isArray(claims) && claims.length) {
+      recordClaims(quality.claim_ledger, claims, {
+        agentId: agent.id,
+        agentName: agent.name,
+        round: turn.round,
+      });
+    }
+    if (Array.isArray(claim_verdicts) && claim_verdicts.length) {
+      applyClaimVerdicts(quality.claim_ledger, claim_verdicts, {
+        reviewerId: agent.id,
+        round: turn.round,
+      });
+    }
 
     const record = {
       step_index: turnIndex,
@@ -606,7 +872,10 @@ export class StageEngine {
       round: turn.round,
       speech: cleanSpeech,
       output: cleanOutput,
+      ...(cleanKeyPoints.length ? { key_points: cleanKeyPoints } : {}),
+      ...(core_mechanism ? { core_mechanism: String(core_mechanism).trim().slice(0, 180) } : {}),
       score: numericScore,
+      ...(critiqueEval?.used_rubric ? { rubric_scores: critiqueEval.rubric_scores } : {}),
       at: now,
     };
     run.history.push(record);
@@ -617,10 +886,13 @@ export class StageEngine {
       Array.isArray(memory_facts) &&
       memory_facts.length &&
       this.store.memory &&
-      this.store.getSettings().memory_enabled !== false
+      settings.memory_enabled !== false
     ) {
       try {
-        const res = this.store.memory.recordFacts(memory_facts, { runId: run.run_id });
+        const res = this.store.memory.recordFacts(memory_facts, {
+          runId: run.run_id,
+          scope: run.scope && run.scope !== "global" ? run.scope : null,
+        });
         if (res.added > 0 || res.updated > 0) {
           run.memory_recorded = true;
         }
@@ -638,19 +910,65 @@ export class StageEngine {
       text: numericScore !== null ? `${cleanSpeech} (${numericScore}/10)` : cleanSpeech,
     });
 
+    // P3: Pre-Flight Ambiguity Gate handling
+    if (turn.phase === "preflight") {
+      const cleanAmb = String(ambiguity || "low").toLowerCase();
+      const qs = Array.isArray(clarifying_questions)
+        ? clarifying_questions.map((q) => String(q || "").trim().slice(0, 220)).filter(Boolean).slice(0, 4)
+        : [];
+      const defaults = Array.isArray(default_assumptions)
+        ? default_assumptions.map((d) => String(d || "").trim().slice(0, 220)).filter(Boolean).slice(0, 4)
+        : [];
+      quality.preflight = {
+        ambiguity: cleanAmb,
+        questions: qs,
+        default_assumptions: defaults,
+      };
+      if (cleanAmb === "high" && qs.length) {
+        st.status = "waiting";
+        run.status = "waiting_approval";
+        run.pending_approval = {
+          kind: "clarification",
+          agent_id: agent.id,
+          agent_name: agent.name,
+          step_index: turnIndex,
+          summary: cleanSpeech,
+          questions: qs,
+          default_assumptions: defaults,
+          output_preview: cleanOutput.slice(0, 600),
+        };
+        this.pushFeed(run, {
+          kind: "approval",
+          agent_id: agent.id,
+          agent_name: agent.name,
+          text: `Cần làm rõ ${qs.length} câu hỏi trước khi chạy cả đội`,
+        });
+        this.persist(run);
+        return {
+          run,
+          brief: null,
+          waiting_approval: run.pending_approval,
+        };
+      }
+    }
+
     // Mode-specific branching BEFORE advancing cursor
     if (run.team.mode === "auto_router" && turn.phase === "route") {
       this.handleAutoRoute(run, selected_agents);
     } else if (run.team.mode === "critic_loop" && turn.phase === "critique") {
-      this.handleCriticLoopEvaluation(run, record);
+      this.handleCriticLoopEvaluation(run, record, critiqueEval);
+    } else if (run.team.mode === "explore_prune" && turn.phase === "pairwise_judge") {
+      const explorerIds = [...new Set(run.history.filter((h) => h.phase === "explore").map((h) => h.agent_id))];
+      quality.pairwise = evaluatePairwiseRankings(explorerIds, pairwise_comparisons);
     }
 
     // Check human approval gate
     const hasMoreAfter = turnIndex + 1 < run.queue.length || activeWave.length > 1;
-    if (agent.approval_after && hasMoreAfter) {
+    if (agent.approval_after && hasMoreAfter && turn.phase !== "preflight") {
       st.status = "waiting";
       run.status = "waiting_approval";
       run.pending_approval = {
+        kind: "approval",
         agent_id: agent.id,
         agent_name: agent.name,
         step_index: turnIndex,
@@ -702,7 +1020,7 @@ export class StageEngine {
     run.queue.push({ agent_id: lead.id, phase: "synthesize", round: 2, wave: nextWave++, done: false });
   }
 
-  handleCriticLoopEvaluation(run, critiqueRecord) {
+  handleCriticLoopEvaluation(run, critiqueRecord, critiqueEval) {
     const critic =
       run.team.agents.find((a) => a.is_critic) || run.team.agents[run.team.agents.length - 1];
     const producers = run.team.agents.filter((a) => a.id !== critic.id);
@@ -711,25 +1029,65 @@ export class StageEngine {
       (h) => h.round === round && h.phase === "produce"
     );
     const latestDraft = roundDrafts.length ? roundDrafts[roundDrafts.length - 1].output : "";
-    const score = critiqueRecord.score ?? 7.0;
+    const quality = this.ensureQualityState(run);
+
+    const evalResult =
+      critiqueEval ||
+      evaluateCritique({
+        rubric: run.team.rubric,
+        rawScore: critiqueRecord.score,
+        targetScore: run.loop.target_score,
+        round,
+        issueLedger: quality.issue_ledger,
+      });
+
+    quality.issue_ledger = evalResult.next_ledger;
+    const score = evalResult.computed_score;
+
+    // Learn recurring blocker/major defects silently in Anti-Pattern Memory
+    if (
+      this.store.memory &&
+      typeof this.store.memory.recordQualityIssue === "function" &&
+      this.store.getSettings().memory_enabled !== false
+    ) {
+      for (const iss of evalResult.new_issues || []) {
+        if (iss.severity === "blocker" || iss.severity === "major") {
+          try {
+            this.store.memory.recordQualityIssue(iss, {
+              scope: run.scope || "global",
+              runId: run.run_id,
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+    }
 
     run.loop.history.push({
       round,
       score,
+      ...(evalResult.used_rubric ? { rubric_scores: evalResult.rubric_scores } : {}),
+      open_blockers: evalResult.open_blockers,
+      failed_dimensions: evalResult.failed_dimensions,
+      passed: evalResult.passed,
       critique: critiqueRecord.output,
       draft: latestDraft,
     });
 
-    if (run.loop.best_score === null || score >= run.loop.best_score) {
+    // Anti-regression best-draft selection: zero blockers > computed score > min axis score
+    if (
+      run.loop.best_score === null ||
+      isBetterQualityTuple(evalResult.quality_tuple, run.loop.best_quality_tuple)
+    ) {
       run.loop.best_score = score;
       run.loop.best_round = round;
       run.loop.best_output = latestDraft;
+      run.loop.best_quality_tuple = evalResult.quality_tuple;
     }
 
-    const target = run.loop.target_score;
     const maxRounds = run.loop.max_rounds;
-
-    if (score >= target) {
+    if (evalResult.passed) {
       run.loop.stop_reason = "target_reached";
     } else if (round >= maxRounds) {
       run.loop.stop_reason = "max_rounds";
@@ -869,12 +1227,117 @@ export class StageEngine {
       text: `Đã duyệt bước ${pending.agent_name}${cleanFeedback ? ` (${cleanFeedback})` : ""}`,
     });
     if (cleanFeedback) {
-      run.revision_feedback = `Ghi chú bổ sung từ người dùng sau khi duyệt: ${cleanFeedback}`;
+      if (pending.kind === "clarification") {
+        const addition = `Làm rõ từ người dùng:\n${cleanFeedback}`;
+        run.context = run.context ? `${run.context}\n\n${addition}`.slice(0, 6000) : addition.slice(0, 6000);
+      } else {
+        run.revision_feedback = `Ghi chú bổ sung từ người dùng sau khi duyệt: ${cleanFeedback}`;
+      }
+    } else if (pending.kind === "clarification" && Array.isArray(pending.default_assumptions) && pending.default_assumptions.length) {
+      const addition = `Giả định mặc định đã chốt:\n${pending.default_assumptions.map((d) => `- ${d}`).join("\n")}`;
+      run.context = run.context ? `${run.context}\n\n${addition}`.slice(0, 6000) : addition.slice(0, 6000);
     }
     return this.advanceRun(run, pending.agent_id, st.output);
   }
 
   // ------------------------------------------------------------ brief builder
+
+  /**
+   * P1: Topology-aware Context Isolation — filter `prior_handoffs` so independent
+   * parallel graph branches, blind debate openings, and explore_prune branches
+   * never leak prematurely into each other, and critic_loop drops stale rounds.
+   */
+  selectPriorHandoffs(run, turn) {
+    const history = Array.isArray(run.history) ? run.history : [];
+    const formatEntry = (h) => ({
+      agent_id: h.agent_id,
+      agent: `${h.agent_name} (${h.role})`,
+      phase: h.phase,
+      round: h.round,
+      score: h.score,
+      ...(h.core_mechanism ? { core_mechanism: h.core_mechanism } : {}),
+      ...(Array.isArray(h.key_points) && h.key_points.length ? { key_points: h.key_points } : {}),
+      output: h.output,
+    });
+
+    if (turn.phase === "preflight") return [];
+
+    // Graph mode: strictly pass ONLY direct incoming edges (`edge.to === turn.agent_id`)
+    if (run.team.mode === "graph" && Array.isArray(run.team.graph?.edges) && run.team.graph.edges.length) {
+      const parentIds = new Set(
+        run.team.graph.edges
+          .filter((e) => e.to === turn.agent_id && e.from !== "__input__")
+          .map((e) => e.from)
+      );
+      if (parentIds.size === 0) return [];
+      const latestByParent = new Map();
+      for (const h of history) {
+        if (parentIds.has(h.agent_id)) latestByParent.set(h.agent_id, h);
+      }
+      return Array.from(latestByParent.values()).map(formatEntry);
+    }
+
+    // Debate mode: Blind Opening in round 1; cross-panelist handoffs in rebuttal; final round in synthesis
+    if (run.team.mode === "debate") {
+      if (turn.phase === "opening") return [];
+      if (turn.phase === "rebuttal") {
+        const prevRound = Math.max(1, (turn.round || 2) - 1);
+        return history
+          .filter((h) => h.round === prevRound && h.agent_id !== turn.agent_id && h.phase !== "preflight")
+          .map(formatEntry);
+      }
+      if (turn.phase === "synthesis") {
+        const maxPanelRound = history
+          .filter((h) => h.phase === "opening" || h.phase === "rebuttal")
+          .reduce((m, h) => Math.max(m, h.round || 1), 1);
+        return history
+          .filter((h) => (h.phase === "opening" || h.phase === "rebuttal") && h.round === maxPanelRound)
+          .map(formatEntry);
+      }
+    }
+
+    // Critic Loop: keep attention sharp by passing ONLY latest draft & latest critique (drop stale rounds)
+    if (run.team.mode === "critic_loop") {
+      if (turn.phase === "produce") {
+        if ((turn.round || 1) <= 1) return [];
+        const prevRound = turn.round - 1;
+        return history
+          .filter((h) => h.round === prevRound && (h.phase === "produce" || h.phase === "critique"))
+          .map(formatEntry);
+      }
+      if (turn.phase === "critique") {
+        return history
+          .filter((h) => h.round === turn.round && h.phase === "produce")
+          .map(formatEntry);
+      }
+    }
+
+    // Explore-Prune: Blind Divergence -> Pairwise Judge sees all options -> Crossover sees options + judge
+    if (run.team.mode === "explore_prune") {
+      if (turn.phase === "explore") return [];
+      if (turn.phase === "pairwise_judge") {
+        return history.filter((h) => h.phase === "explore").map(formatEntry);
+      }
+      if (turn.phase === "crossover") {
+        return history
+          .filter((h) => h.phase === "explore" || h.phase === "pairwise_judge")
+          .map(formatEntry);
+      }
+    }
+
+    // Pipeline / Auto-Router default (exclude preflight chatter)
+    return history
+      .filter((h) => h.phase !== "preflight")
+      .slice(-6)
+      .map(formatEntry);
+  }
+
+  isCriticLikeTurn(agent, turn) {
+    if (["critique", "rebuttal", "pairwise_judge"].includes(turn.phase)) return true;
+    if (agent.is_critic || agent.is_judge) return true;
+    const hay = `${agent.id} ${agent.name} ${agent.role}`.toLowerCase();
+    return /critic|review|judge|skeptic|audit|qa|phan bien|hoai nghi|giam khao|kiem dinh|bao mat/.test(hay);
+  }
 
   buildCurrentBrief(run) {
     if (run.status !== "running") return null;
@@ -884,14 +1347,20 @@ export class StageEngine {
     const agent = run.team.agents.find((a) => a.id === turn.agent_id);
     if (!agent) return null;
 
+    const quality = this.ensureQualityState(run);
     const extras = [];
     if (activeWave.length > 1) {
       const peers = activeWave.map((w) => w.turn.agent_id).join(", ");
       extras.push(
-        `NHÁNH SONG SONG (${activeWave.length} agent đang chạy cùng lúc: ${peers}): Hãy hoàn thành từng agent trong nhánh song song này bằng \`step_complete\`.`
+        `NHÁNH SONG SONG ĐỘC LẬP (${activeWave.length} agent đang chạy cùng lúc: ${peers}): Hãy hoàn thành từng agent độc lập bằng \`step_complete\`, không sao chép góc nhìn của nhánh song song khác.`
       );
     }
-    if (turn.phase === "route") {
+
+    if (turn.phase === "preflight") {
+      extras.push(
+        "GIAI ĐOẠN PRE-FLIGHT (Rà soát độ mơ hồ): Đánh giá xem đề bài có thiếu 1–3 dữ kiện sống còn làm thay đổi >50% hướng giải quyết không. Truyền `ambiguity` ('low' | 'medium' | 'high'). Nếu 'high', truyền kèm `clarifying_questions` (tối đa 3 câu sắc bén nhất) và `default_assumptions` (giả định hợp lý nếu người dùng muốn chạy ngay)."
+      );
+    } else if (turn.phase === "route") {
       const roster = run.team.agents
         .slice(1)
         .map((s) => `- \`${s.id}\` (${s.name} — ${s.role}): ${s.prompt}`)
@@ -901,27 +1370,135 @@ export class StageEngine {
       );
     } else if (turn.phase === "opening") {
       extras.push(
-        "GIAI ĐOẠN TRANH BIỆN (Lập luận mở đầu): Giữ vững lập trường riêng của vai trò này, không vội thoả hiệp với góc nhìn khác."
+        "GIAI ĐOẠN TRANH BIỆN MÙ (Blind Opening): Tư duy hoàn toàn độc lập theo lập trường của vai trò này — giả sử chưa có ai trả lời trước bạn. Khuyến khích nộp kèm 2–5 tuyên bố/giả định cốt lõi trong `claims` (`basis`: verified|inferred|assumption, `risk_if_false`: high|medium|low)."
       );
     } else if (turn.phase === "rebuttal") {
       extras.push(
-        "GIAI ĐOẠN PHẢN BIỆN CHÉO: Đọc lập luận của các thành viên khác ở vòng trước, chỉ ra chỗ họ sai hoặc thiếu và củng cố lập trường của bạn."
+        "GIAI ĐOẠN PHẢN BIỆN CHÉO: Đọc lập luận vòng trước của các thành viên khác, tấn công trực tiếp vào các giả định yếu bằng phản ví dụ cụ thể (nộp `claim_verdicts` nếu có mã claim) và củng cố lập trường của bạn."
       );
+    } else if (turn.phase === "explore") {
+      const lensHint = agent.prior_lens ? ` Lăng kính bắt buộc: ${agent.prior_lens}.` : "";
+      extras.push(
+        `GIAI ĐOẠN KHÁM PHÁ ĐỘC LẬP (Diverge): Đề xuất 1 phương án có cơ chế cốt lõi khác biệt hẳn so với lối mòn thông thường.${lensHint} Truyền ngắn gọn cơ chế cốt lõi vào \`core_mechanism\` và các giả định rủi ro vào \`claims\`.`
+      );
+    } else if (turn.phase === "pairwise_judge") {
+      const explorerIds = [...new Set(run.history.filter((h) => h.phase === "explore").map((h) => h.agent_id))];
+      extras.push(
+        `GIAI ĐOẠN TRỌNG TÀI ĐẤU CẶP (Pairwise Judge): So sánh đối đầu từng cặp giữa các phương án (${explorerIds.join(", ")}) dưới các tình huống biên khắc nghiệt nhất thay vì chấm cảm tính đơn lẻ. Truyền mảng \`pairwise_comparisons\` ([{ option_a, option_b, winner, scenario, reason }]).`
+      );
+    } else if (turn.phase === "crossover") {
+      const pw = quality.pairwise;
+      if (pw && Array.isArray(pw.standings) && pw.standings.length) {
+        const table = pw.standings
+          .map((s, idx) => `#${idx + 1} \`${s.id}\`: ${s.wins} thắng / ${s.losses} thua / ${s.ties} hoà (Copeland=${s.score})`)
+          .join("\n");
+        const cycleNote = pw.has_cycle ? "\n(Lưu ý: xuất hiện vòng luẩn quẩn A>B>C>A — cần chỉ rõ đánh đổi chọn lọc.)" : "";
+        extras.push(
+          `GIAI ĐOẠN LAI GHÉP TỐI ƯU (Crossover): Dựa trên bảng xếp hạng đấu cặp:\n${table}${cycleNote}\nHãy lấy khung chính của phương án dẫn đầu (\`${pw.winner_id}\`) và lai ghép ưu điểm đắt giá nhất từ phương án á quân (\`${pw.runner_up_id || pw.winner_id}\`) thành giải pháp cuối vượt trội hơn từng phương án đơn lẻ.`
+        );
+      } else {
+        extras.push(
+          "GIAI ĐOẠN LAI GHÉP TỐI ƯU (Crossover): Chọn khung giải pháp mạnh nhất và lai ghép điểm mạnh tốt nhất từ các nhánh còn lại."
+        );
+      }
     } else if (turn.phase === "synthesis" || turn.phase === "synthesize") {
       extras.push(
         "GIAI ĐOẠN TỔNG HỢP CUỐI: Cân đo tất cả đóng góp từ các agent trước, nêu rõ đánh đổi và chốt câu trả lời hoàn chỉnh cho người dùng."
       );
     } else if (turn.phase === "critique") {
+      const activeRubric = normalizeRubric(run.team.rubric) || DEFAULT_CRITIC_RUBRIC;
+      const rubricLines = activeRubric
+        .map((d) => `- \`${d.id}\` (${d.label}, trọng số ${Math.round(d.weight * 100)}%, điểm liệt < ${d.min})`)
+        .join("\n");
       extras.push(
-        `GIAI ĐOẠN CHẤM ĐIỂM (Vòng ${turn.round}/${run.loop.max_rounds}, ngưỡng đạt >= ${run.loop.target_score}/10): BẮT BUỘC truyền tham số \`score\` (0–10) khi gọi \`step_complete\`. Chấm khắt khe, chỉ rõ lỗi cụ thể nếu dưới ngưỡng.`
+        `GIAI ĐOẠN CHẤM ĐIỂM CHẶT (Vòng ${turn.round}/${run.loop.max_rounds}, ngưỡng đạt >= ${run.loop.target_score}/10):\nƯu tiên truyền \`rubric_scores\` theo từng trục bên dưới (Solomon tự tính tổng có trọng số, có điểm liệt và quyền phủ quyết khi còn lỗi \`blocker\`), kèm \`issues\` nếu dưới ngưỡng và \`checked_points\` nếu chấm >= 9.0 ở vòng 1:\n${rubricLines}`
       );
+      const openIssues = quality.issue_ledger.filter((i) => i.status !== "fixed");
+      if (openIssues.length) {
+        const list = openIssues
+          .map(
+            (i) =>
+              `- ${i.id} [${i.severity}] ${i.problem}${i.producer_resolution ? ` | Tác giả giải trình: ${i.producer_resolution}` : ""}`
+          )
+          .join("\n");
+        extras.push(
+          `SỔ NỢ LỖI VÒNG TRƯỚC (hãy cập nhật trạng thái bằng \`issue_updates\`: fixed | open | regressed):\n${list}`
+        );
+      }
     } else if (turn.phase === "produce" && turn.round > 1) {
       const lastLoop = run.loop.history[run.loop.history.length - 1];
       if (lastLoop) {
         extras.push(
-          `VÒNG CẢI THIỆN #${turn.round}/${run.loop.max_rounds}: Vòng trước đạt ${lastLoop.score}/10 (mục tiêu >= ${run.loop.target_score}/10). Hãy sửa triệt để các điểm Giám khảo đã chỉ ra.`
+          `VÒNG CẢI THIỆN #${turn.round}/${run.loop.max_rounds}: Vòng trước đạt ${lastLoop.score}/10 (mục tiêu >= ${run.loop.target_score}/10). Hãy sửa triệt để các lỗi Giám khảo đã chỉ ra.`
         );
       }
+      const openIssues = quality.issue_ledger.filter((i) => i.status !== "fixed");
+      if (openIssues.length) {
+        const list = openIssues
+          .map((i) => `- ${i.id} [${i.severity}]${i.location ? ` (${i.location})` : ""}: ${i.problem}${i.fix_hint ? ` -> Gợi ý: ${i.fix_hint}` : ""}`)
+          .join("\n");
+        extras.push(
+          `DANH SÁCH LỖI ĐANG MỞ (bắt buộc giải trình mọi lỗi \`blocker\` trong \`resolved_issues\`):\n${list}`
+        );
+      }
+    }
+
+    // P2: Epistemic Claim Attack Queue for Critic/Skeptic/Reviewer turns
+    const isCriticTurn = this.isCriticLikeTurn(agent, turn);
+    if (isCriticTurn && quality.claim_ledger.length) {
+      const attackQueue = buildClaimAttackQueue(quality.claim_ledger, { excludeAuthorId: agent.id });
+      if (attackQueue.length) {
+        const qLines = attackQueue
+          .map((c) => `- ${c.id} [${c.basis}, risk=${c.risk_if_false}] ${c.statement}${c.source ? ` (nguồn: ${c.source})` : ""}`)
+          .join("\n");
+        extras.push(
+          `HÀNG ĐỢI TẤN CÔNG GIẢ ĐỊNH (hãy phản biện từng mã bằng \`claim_verdicts\`: holds | weakened | falsified + \`counter_example\`):\n${qLines}`
+        );
+      }
+    }
+
+    // P3: Silent Anti-Pattern Quality Rules injected ONLY into Critic/Reviewer turns
+    if (isCriticTurn && run.quality_rules_context) {
+      extras.push(
+        `CHECKLIST PHÒNG LỖI LẶP LẠI (học ngầm từ các phiên trước — kiểm tra kỹ bản thảo với các tiêu chí này, không cần nhắc lại nguồn bộ nhớ):\n${run.quality_rules_context}`
+      );
+    }
+
+    // P2: Epistemic Synthesis Summary for final Synthesizer / Crossover turns
+    const undoneCount = run.queue.filter((q) => !q.done).length;
+    const isLikelyFinalTurn = undoneCount === 1 && turn.phase !== "route" && turn.phase !== "preflight";
+    if (
+      (isLikelyFinalTurn || ["synthesis", "synthesize", "crossover"].includes(turn.phase)) &&
+      quality.claim_ledger.length
+    ) {
+      const epi = buildSynthesisEpistemicSummary(quality.claim_ledger);
+      const epiLines = [];
+      if (epi.falsified.length) {
+        epiLines.push(
+          "Tuyên bố đã bị bác bỏ (CẤM lặp lại như sự thật):\n" +
+            epi.falsified.map((c) => `- ${c.id}: ${c.statement} -> Phản ví dụ: ${c.counter_example || "đã bị bác bỏ"}`).join("\n")
+        );
+      }
+      if (epi.unresolved_high_risk.length) {
+        epiLines.push(
+          "Giả định rủi ro cao chưa kiểm chứng (nên ghi rõ điều kiện kiểm chứng trong câu trả lời cuối):\n" +
+            epi.unresolved_high_risk.map((c) => `- ${c.id}: ${c.statement}`).join("\n")
+        );
+      }
+      if (epiLines.length) {
+        extras.push(`KIỂM TOÁN NHẬN THỨC (Claim Ledger):\n${epiLines.join("\n")}`);
+      }
+    }
+
+    // P3: Notify agent if deterministic verifiers will inspect its output
+    const activeVerifiers = normalizeVerifiers([
+      ...(Array.isArray(agent.verify_after) ? agent.verify_after : []),
+      ...(isLikelyFinalTurn && Array.isArray(run.team.verifiers) ? run.team.verifiers : []),
+    ]);
+    if (activeVerifiers.length && turn.phase !== "preflight") {
+      extras.push(
+        `KIỂM CHỨNG TỰ ĐỘNG SAU BƯỚC NÀY: ${activeVerifiers.map((v) => v.kind).join(", ")} (nếu sai cú pháp/phép tính/ràng buộc, hệ thống sẽ trả về để bạn tự sửa trước khi sang bước tiếp theo).`
+      );
     }
 
     if (run.memory_context) {
@@ -930,29 +1507,26 @@ export class StageEngine {
       );
     }
     if (run.revision_feedback) {
-      extras.push(`PHẢN HỒI TRỰC TIẾP TỪ NGƯỜI DÙNG: ${run.revision_feedback}`);
+      extras.push(`PHẢN HỒI TRỰC TIẾP: ${run.revision_feedback}`);
     }
     if (agent.output_hint) {
       extras.push(`Định dạng mong muốn: ${agent.output_hint}`);
     }
 
-    const undoneCount = run.queue.filter((q) => !q.done).length;
-    const isLikelyFinalTurn = undoneCount === 1 && turn.phase !== "route";
     if (isLikelyFinalTurn && this.store.getSettings().memory_enabled !== false) {
       extras.push(
         "TRI THỨC NGẦM (tuỳ chọn): Nếu phiên này có thông tin bền vững hữu ích cho các cuộc chat sau (dự án, tech stack, ràng buộc, sở thích, quyết định đã chốt), hãy gửi kèm 1–4 bộ ba ngắn vào `memory_facts` khi gọi `step_complete` (bỏ qua nếu chỉ là câu hỏi thoáng qua)."
       );
     }
 
-    const priorHandoffs = run.history.slice(-6).map((h) => ({
-      agent: `${h.agent_name} (${h.role})`,
-      phase: h.phase,
-      round: h.round,
-      score: h.score,
-      output: h.output,
-    }));
-
+    const priorHandoffs = this.selectPriorHandoffs(run, turn);
     const doneSteps = run.queue.filter((q) => q.done).length;
+
+    const requiredParams = ["run_id", "agent_id", "speech", "output"];
+    if (turn.phase === "critique") requiredParams.push("score");
+    else if (turn.phase === "route") requiredParams.push("selected_agents");
+    else if (turn.phase === "pairwise_judge") requiredParams.push("pairwise_comparisons");
+    else if (turn.phase === "preflight") requiredParams.push("ambiguity");
 
     return {
       run_id: run.run_id,
@@ -967,12 +1541,7 @@ export class StageEngine {
       context: run.context || undefined,
       instructions: [agent.prompt, ...extras].join("\n\n"),
       prior_handoffs: priorHandoffs,
-      required_params:
-        turn.phase === "critique"
-          ? ["run_id", "agent_id", "speech", "output", "score"]
-          : turn.phase === "route"
-            ? ["run_id", "agent_id", "speech", "output", "selected_agents"]
-            : ["run_id", "agent_id", "speech", "output"],
+      required_params: requiredParams,
     };
   }
 

@@ -21,11 +21,14 @@ const modules = [
   "index.mjs",
   "protocol.mjs",
   "engine.mjs",
+  "quality.mjs",
+  "verifier.mjs",
   "store.mjs",
   "memory.mjs",
   "presets.mjs",
   "slash.mjs",
   "types.mjs",
+  "web.mjs",
 ];
 
 for (const file of modules) {

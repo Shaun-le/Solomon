@@ -28,7 +28,7 @@ function copyMinimalRepo(dest) {
   fs.mkdirSync(path.join(dest, "src", "ui"), { recursive: true });
   fs.mkdirSync(path.join(dest, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(dest, "skills", "solomon"), { recursive: true });
-  for (const f of ["index.mjs", "protocol.mjs", "engine.mjs", "store.mjs", "memory.mjs", "presets.mjs", "slash.mjs", "types.mjs"]) {
+  for (const f of ["index.mjs", "protocol.mjs", "engine.mjs", "quality.mjs", "verifier.mjs", "store.mjs", "memory.mjs", "presets.mjs", "slash.mjs", "types.mjs", "web.mjs"]) {
     fs.copyFileSync(path.join(root, "src", f), path.join(dest, "src", f));
   }
   fs.copyFileSync(path.join(root, "src", "ui", "stage.html"), path.join(dest, "src", "ui", "stage.html"));
@@ -67,6 +67,14 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes skill, 
     });
     // Ensure build.mjs leaves the git checkout clean so auto-sync runs cleanly
     assert.equal(git(installedDir, ["status", "--porcelain"]), "");
+
+    // Seed existing Antigravity plugin & Codex config in fakeHome to verify multi-host skill sync
+    const fakeAgyDir = path.join(fakeHome, ".gemini", "config", "plugins", "solomon");
+    fs.mkdirSync(fakeAgyDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeAgyDir, "plugin.json"), '{"name":"solomon"}\n', "utf8");
+    const fakeCodexDir = path.join(fakeHome, ".codex");
+    fs.mkdirSync(fakeCodexDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeCodexDir, "config.toml"), "[mcp_servers.solomon]\n", "utf8");
 
     // Seed private user data in SOLOMON_HOME (must remain untouched after update)
     fs.mkdirSync(path.join(solomonHome, "memory"), { recursive: true });
@@ -128,9 +136,16 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes skill, 
     assert.equal(responses[0].result.serverInfo.name, "solomon");
     assert.equal(responses[0].result.serverInfo.version, "2.9.9-synced");
 
-    // Verify /solomon Claude Skill was automatically refreshed
+    // Verify /solomon skills were automatically refreshed across Claude, Codex, and Antigravity
     const syncedSkill = fs.readFileSync(path.join(fakeHome, ".claude", "skills", "solomon", "SKILL.md"), "utf8");
     assert.match(syncedSkill, /synced-v2\.9\.9/);
+    const syncedCodexSkill = fs.readFileSync(path.join(fakeHome, ".codex", "skills", "solomon", "SKILL.md"), "utf8");
+    assert.match(syncedCodexSkill, /synced-v2\.9\.9/);
+    const syncedAgySkill = fs.readFileSync(
+      path.join(fakeHome, ".gemini", "config", "plugins", "solomon", "skills", "solomon", "SKILL.md"),
+      "utf8"
+    );
+    assert.match(syncedAgySkill, /synced-v2\.9\.9/);
 
     // Verify user's private local data was NEVER modified
     assert.equal(fs.readFileSync(privateGraphPath, "utf8"), privateMarker);
