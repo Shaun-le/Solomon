@@ -32,7 +32,7 @@ for (const file of modules) {
 fs.copyFileSync(path.join(srcDir, "ui", "stage.html"), path.join(serverDir, "stage.html"));
 fs.chmodSync(path.join(serverDir, "index.mjs"), 0o755);
 
-// Generate 128x128 pixel-art icon.png (crowned violet Solomon bot on indigo backdrop)
+// Generate 128x128 pixel-art icon.png (new 20x23 SoloBots Solomon actor, no crown)
 const iconPath = path.join(root, "icon.png");
 fs.writeFileSync(iconPath, generateSolomonIconPng());
 
@@ -52,26 +52,26 @@ function generateSolomonIconPng() {
     rgba[i + 3] = a;
   };
 
-  // Rounded dark indigo backdrop with soft top spotlight
-  const radius = 24;
+  // Rounded deep charcoal-indigo studio backdrop with soft top wash
+  const radius = 26;
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
       const cx = Math.max(radius, Math.min(size - 1 - radius, x));
       const cy = Math.max(radius, Math.min(size - 1 - radius, y));
       const dist = Math.hypot(x - cx, y - cy);
       if (dist > radius) continue;
-      const glow = Math.max(0, 1 - Math.hypot(x - 64, y - 22) / 92);
-      const r = Math.min(255, Math.round(24 + glow * 46));
-      const g = Math.min(255, Math.round(22 + glow * 26));
-      const b = Math.min(255, Math.round(48 + glow * 88));
+      const glow = Math.max(0, 1 - Math.hypot(x - 64, y - 18) / 96);
+      const r = Math.min(255, Math.round(22 + glow * 34));
+      const g = Math.min(255, Math.round(22 + glow * 32));
+      const b = Math.min(255, Math.round(30 + glow * 72));
       setPx(x, y, r, g, b, 255);
     }
   }
 
-  // Draw 16x16 pixel bot scaled x6 centered at (16, 16)
-  const scale = 6;
-  const ox = 16;
-  const oy = 16;
+  // Draw new 20x23 SoloBots pixel actor scaled x4 centered at (24, 18)
+  const scale = 4;
+  const ox = 24;
+  const oy = 18;
   const fillCell = (gx, gy, gw, gh, hex) => {
     const r = Number.parseInt(hex.slice(1, 3), 16);
     const g = Number.parseInt(hex.slice(3, 5), 16);
@@ -83,34 +83,45 @@ function generateSolomonIconPng() {
     }
   };
 
-  // Crown
-  fillCell(5, 1, 1, 1, "#fbbf24");
-  fillCell(7, 1, 2, 1, "#fde047");
-  fillCell(10, 1, 1, 1, "#fbbf24");
-  fillCell(5, 2, 6, 1, "#f59e0b");
+  const m = "#5B5BE6";
+  const d = "#3E3E9C";
+  const l = "#9999F0";
+  const dd = "#292967";
+
+  // Legs & boots
+  fillCell(7, 20, 2, 2, dd);
+  fillCell(11, 20, 2, 2, dd);
+  fillCell(6, 22, 3, 1, "#9aa0ae");
+  fillCell(11, 22, 3, 1, "#9aa0ae");
+  // Arms
+  fillCell(4, 14, 2, 4, d);
+  fillCell(4, 18, 2, 1, l);
+  fillCell(14, 14, 2, 4, d);
+  fillCell(14, 18, 2, 1, l);
+  // Body
+  fillCell(6, 14, 8, 6, m);
+  fillCell(13, 14, 1, 6, d);
+  fillCell(6, 19, 8, 1, d);
+  fillCell(8, 15, 4, 3, l);
+  fillCell(9, 16, 2, 1, "#FFD54A");
+  fillCell(8, 13, 4, 1, dd);
+  // Dual antenna (no crown)
+  fillCell(6, 1, 1, 2, d);
+  fillCell(13, 1, 1, 2, d);
+  fillCell(5, 0, 2, 1, "#FFD54A");
+  fillCell(13, 0, 2, 1, "#FFD54A");
   // Head
-  fillCell(3, 3, 10, 7, "#8b5cf6");
-  fillCell(4, 3, 3, 1, "#c4b5fd");
-  fillCell(4, 4, 8, 5, "#0f172a");
-  fillCell(2, 5, 1, 3, "#5b21b6");
-  fillCell(13, 5, 1, 3, "#5b21b6");
-  // Eyes
-  fillCell(5, 6, 2, 2, "#38bdf8");
-  fillCell(5, 6, 1, 1, "#ffffff");
-  fillCell(9, 6, 2, 2, "#38bdf8");
-  fillCell(9, 6, 1, 1, "#ffffff");
-  // Body & arms & legs
-  fillCell(4, 10, 8, 4, "#5b21b6");
-  fillCell(5, 10, 6, 3, "#8b5cf6");
-  fillCell(7, 11, 2, 1, "#fde047");
-  fillCell(2, 10, 2, 2, "#5b21b6");
-  fillCell(12, 10, 2, 2, "#5b21b6");
-  fillCell(5, 14, 2, 1, "#334155");
-  fillCell(9, 14, 2, 1, "#334155");
-  // Spark accessory
-  fillCell(14, 8, 1, 3, "#fde047");
-  fillCell(13, 9, 3, 1, "#fde047");
-  fillCell(14, 9, 1, 1, "#ffffff");
+  fillCell(4, 3, 12, 10, m);
+  fillCell(3, 4, 14, 8, m);
+  fillCell(4, 3, 12, 1, l);
+  fillCell(3, 11, 14, 1, d);
+  fillCell(4, 12, 12, 1, d);
+  fillCell(1, 6, 2, 4, d);
+  fillCell(17, 6, 2, 4, d);
+  // Visor screen & cyan glowing eyes
+  fillCell(5, 5, 10, 6, "#1C2033");
+  fillCell(7, 7, 2, 2, "#67E8F9");
+  fillCell(11, 7, 2, 2, "#67E8F9");
 
   return encodePng(size, size, rgba);
 }

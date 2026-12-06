@@ -1,7 +1,21 @@
 /**
  * Core schema, constants, validation & normalization for Solomon.
- * Zero external dependencies — runs on Node.js >= 20.
+ * Supports the 20x23 rigged SoloBots cast, outfits, adaptive wordmark themes,
+ * and editable workflow DAG graphs. Zero external dependencies — Node.js >= 20.
  */
+
+export const BOT_CASTS = [
+  "scout",
+  "method",
+  "cross",
+  "empirical",
+  "idea",
+  "critic",
+  "lead",
+  "novelty",
+  "experiment",
+  "chief",
+];
 
 export const BOT_COLORS = [
   "violet",
@@ -16,32 +30,104 @@ export const BOT_COLORS = [
   "slate",
 ];
 
+export const BOT_COLOR_HEX = {
+  sky: "#3B9EF5",
+  indigo: "#5B5BE6",
+  rose: "#F0435A",
+  emerald: "#16B47E",
+  violet: "#9B5CF6",
+  amber: "#F59E0B",
+  teal: "#14B8A6",
+  slate: "#64748B",
+  coral: "#F43F5E",
+  gold: "#EAB308",
+};
+
 export const BOT_HEADS = [
+  "visor",
   "antenna",
+  "antenna2",
+  "cat",
+  "hat",
+  "crown",
+  // Legacy aliases kept valid for older saved ~/.solomon teams
   "dual",
   "cap",
-  "crown",
-  "visor",
-  "cat",
   "halo",
   "horns",
 ];
 
+export const BOT_PROPS = [
+  "none",
+  "magnifier",
+  "pen",
+  "stamp",
+  "book",
+];
+
 export const BOT_ACCESSORIES = [
   "none",
-  "lens",
+  "magnifier",
   "pen",
-  "chart",
+  "stamp",
   "book",
+  // Legacy aliases
+  "lens",
+  "chart",
   "spark",
   "shield",
   "terminal",
 ];
 
-export const TEAM_MODES = ["pipeline", "debate", "critic_loop", "auto_router"];
+export const OUTFIT_SETS = ["default", "xmas", "pool", "beach"];
+
+export const OUTFIT_PIECES = [
+  "santa",
+  "goggles",
+  "flower",
+  "shades",
+  "shadesUp",
+  "sweater",
+  "scarf",
+  "trunks",
+  "bikini",
+  "ring",
+];
+
+export const LOGO_THEMES = [
+  "auto",
+  "minimal",
+  "game",
+  "research",
+  "code",
+  "media",
+  "office",
+];
+
+export const TEAM_MODES = ["pipeline", "debate", "critic_loop", "auto_router", "graph"];
 export const AUTO_MODES = ["smart", "always", "manual"];
 export const STAGE_THEMES = ["studio", "arena", "lab", "minimal"];
 export const LANGUAGES = ["vi", "en"];
+
+const LEGACY_HEAD_MAP = {
+  dual: "antenna2",
+  cap: "hat",
+  halo: "antenna",
+  horns: "hat",
+};
+
+const LEGACY_PROP_MAP = {
+  lens: "magnifier",
+  pen: "pen",
+  book: "book",
+  stamp: "stamp",
+  magnifier: "magnifier",
+  shield: "stamp",
+  chart: "book",
+  spark: "none",
+  terminal: "none",
+  none: "none",
+};
 
 /**
  * Convert arbitrary text into a safe slug ID.
@@ -78,37 +164,99 @@ export function hashString(str) {
 }
 
 /**
- * Infer default pixel-bot appearance from agent metadata.
- * @param {string} id
- * @param {string} name
- * @param {string} role
- * @returns {{ color: string, head: string, accessory: string }}
+ * Normalize a color name or hex color into a valid #RRGGBB hex string.
+ */
+export function normalizeBotColor(rawColor, fallback = "#5B5BE6") {
+  if (typeof rawColor === "string") {
+    const c = rawColor.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(c)) return c.toUpperCase();
+    const lower = c.toLowerCase();
+    if (BOT_COLOR_HEX[lower]) return BOT_COLOR_HEX[lower];
+  }
+  if (typeof fallback === "string") {
+    if (/^#[0-9a-fA-F]{6}$/.test(fallback)) return fallback.toUpperCase();
+    if (BOT_COLOR_HEX[fallback]) return BOT_COLOR_HEX[fallback];
+  }
+  return "#5B5BE6";
+}
+
+/**
+ * Normalize headgear into official SoloBots head types.
+ */
+export function normalizeBotHead(rawHead, fallback = "antenna") {
+  if (typeof rawHead === "string") {
+    const h = rawHead.trim();
+    if (["visor", "antenna", "antenna2", "cat", "hat", "crown"].includes(h)) return h;
+    if (LEGACY_HEAD_MAP[h]) return LEGACY_HEAD_MAP[h];
+  }
+  return ["visor", "antenna", "antenna2", "cat", "hat", "crown"].includes(fallback)
+    ? fallback
+    : "antenna";
+}
+
+/**
+ * Normalize prop/accessory into official SoloBots props.
+ */
+export function normalizeBotProp(rawProp, rawAccessory, fallback = "none") {
+  const candidate = rawProp ?? rawAccessory;
+  if (typeof candidate === "string") {
+    const p = candidate.trim();
+    if (BOT_PROPS.includes(p)) return p;
+    if (LEGACY_PROP_MAP[p]) return LEGACY_PROP_MAP[p];
+  }
+  return BOT_PROPS.includes(fallback) ? fallback : "none";
+}
+
+/**
+ * Normalize outfit list (preset names and/or individual pieces).
+ */
+export function normalizeOutfitList(rawOutfit) {
+  if (!rawOutfit) return [];
+  const items = Array.isArray(rawOutfit) ? rawOutfit : [rawOutfit];
+  const valid = new Set([...OUTFIT_SETS.filter((s) => s !== "default"), ...OUTFIT_PIECES]);
+  const out = [];
+  for (const item of items) {
+    const k = String(item || "").trim();
+    if (k && valid.has(k) && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+/**
+ * Infer default 20x23 SoloBots appearance from agent metadata.
  */
 export function inferBotAppearance(id, name = "", role = "") {
   const hay = `${id} ${name} ${role}`.toLowerCase();
-  if (/critic|review|judge|devil|phan bien|giam khao|kiem|audit|qa|security/.test(hay)) {
-    return { color: "amber", head: "horns", accessory: "shield" };
+  if (/critic|review|judge|devil|phan bien|giam khao|kiem|audit|qa|security|hoai nghi/.test(hay)) {
+    return { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", accessory: "stamp", outfit: [] };
   }
   if (/architect|lead|router|chair|coordinator|synth|chu toa|tong hop|truong|kien truc/.test(hay)) {
-    return { color: "indigo", head: "crown", accessory: "book" };
+    return { cast: "lead", color: "#5B5BE6", head: "antenna2", prop: "book", accessory: "book", outfit: [] };
   }
-  if (/research|search|scout|analyst|data|khao sat|phan tich|nghien cuu/.test(hay)) {
-    return { color: "sky", head: "visor", accessory: "lens" };
+  if (/research|search|scout|analyst|data|khao sat|phan tich|nghien cuu|trinh sat/.test(hay)) {
+    return { cast: "scout", color: "#3B9EF5", head: "visor", prop: "magnifier", accessory: "magnifier", outfit: [] };
   }
-  if (/code|dev|engineer|implement|lap trinh|ky su|build/.test(hay)) {
-    return { color: "emerald", head: "dual", accessory: "terminal" };
+  if (/code|dev|engineer|implement|lap trinh|ky su|build|thuc dung/.test(hay)) {
+    return { cast: "empirical", color: "#16B47E", head: "antenna2", prop: "none", accessory: "none", outfit: [] };
   }
   if (/write|author|editor|draft|story|viet|tac gia|bien tap/.test(hay)) {
-    return { color: "violet", head: "antenna", accessory: "pen" };
+    return { cast: "idea", color: "#9B5CF6", head: "antenna", prop: "pen", accessory: "pen", outfit: [] };
   }
   if (/idea|creative|vision|strategy|y tuong|chien luoc|sang tao/.test(hay)) {
-    return { color: "rose", head: "cat", accessory: "spark" };
+    return { cast: "cross", color: "#F0435A", head: "cat", prop: "none", accessory: "none", outfit: [] };
   }
   const h = hashString(id || name || "bot");
+  const palette = ["#3B9EF5", "#5B5BE6", "#F0435A", "#16B47E", "#9B5CF6", "#F59E0B", "#14B8A6", "#64748B", "#22C55E", "#2563EB"];
+  const heads = ["visor", "antenna", "antenna2", "cat", "hat"];
+  const props = ["none", "magnifier", "pen", "stamp", "book"];
+  const prop = props[(h >> 6) % props.length];
   return {
-    color: BOT_COLORS[h % BOT_COLORS.length],
-    head: BOT_HEADS[(h >> 3) % BOT_HEADS.length],
-    accessory: BOT_ACCESSORIES[(h >> 6) % BOT_ACCESSORIES.length],
+    cast: BOT_CASTS[h % BOT_CASTS.length],
+    color: palette[h % palette.length],
+    head: heads[(h >> 3) % heads.length],
+    prop,
+    accessory: prop,
+    outfit: [],
   };
 }
 
@@ -133,13 +281,23 @@ export function normalizeAgent(raw, index = 0) {
   }
   const fallbackBot = inferBotAppearance(id, name, role);
   const rawBot = raw.bot && typeof raw.bot === "object" ? raw.bot : {};
+  const cast = BOT_CASTS.includes(rawBot.cast) ? rawBot.cast : fallbackBot.cast;
+  const color = normalizeBotColor(rawBot.color, fallbackBot.color);
+  const head = normalizeBotHead(rawBot.head, fallbackBot.head);
+  const prop = normalizeBotProp(rawBot.prop, rawBot.accessory, fallbackBot.prop);
+  const outfit = normalizeOutfitList(rawBot.outfit);
+
   const bot = {
-    color: BOT_COLORS.includes(rawBot.color) ? rawBot.color : fallbackBot.color,
-    head: BOT_HEADS.includes(rawBot.head) ? rawBot.head : fallbackBot.head,
-    accessory: BOT_ACCESSORIES.includes(rawBot.accessory)
-      ? rawBot.accessory
-      : fallbackBot.accessory,
+    cast,
+    color,
+    head,
+    prop,
+    accessory: prop,
+    outfit,
   };
+  if (typeof rawBot.eye === "string" && /^#[0-9a-fA-F]{6}$/.test(rawBot.eye.trim())) {
+    bot.eye = rawBot.eye.trim();
+  }
 
   return {
     id,
@@ -152,6 +310,45 @@ export function normalizeAgent(raw, index = 0) {
     is_synthesizer: Boolean(raw.is_synthesizer),
     bot,
   };
+}
+
+/**
+ * Normalize optional Canvas workflow graph (node positions + directed edges).
+ */
+export function normalizeGraph(rawGraph, agents) {
+  if (!rawGraph || typeof rawGraph !== "object") return null;
+  const validNodeIds = new Set(["__input__", "__output__", ...agents.map((a) => a.id)]);
+  const nodes = {};
+  if (rawGraph.nodes && typeof rawGraph.nodes === "object") {
+    for (const [nid, pos] of Object.entries(rawGraph.nodes)) {
+      if (!validNodeIds.has(nid) || !pos || typeof pos !== "object") continue;
+      const x = Number(pos.x);
+      const y = Number(pos.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        nodes[nid] = {
+          x: Math.round(Math.max(-200, Math.min(2400, x))),
+          y: Math.round(Math.max(-200, Math.min(1800, y))),
+        };
+      }
+    }
+  }
+  const seenEdge = new Set();
+  const edges = [];
+  if (Array.isArray(rawGraph.edges)) {
+    for (const e of rawGraph.edges) {
+      if (!e || typeof e !== "object") continue;
+      const from = String(e.from || "").trim();
+      const to = String(e.to || "").trim();
+      if (!validNodeIds.has(from) || !validNodeIds.has(to) || from === to) continue;
+      if (from === "__output__" || to === "__input__") continue;
+      const key = `${from}->${to}`;
+      if (seenEdge.has(key)) continue;
+      seenEdge.add(key);
+      edges.push({ from, to });
+    }
+  }
+  if (!Object.keys(nodes).length && !edges.length) return null;
+  return { nodes, edges };
 }
 
 /**
@@ -169,7 +366,8 @@ export function normalizeTeam(raw, opts = {}) {
   }
   const id = slugify(raw.id || name, "custom-team");
   const mode = TEAM_MODES.includes(raw.mode) ? raw.mode : "pipeline";
-  const stage_theme = STAGE_THEMES.includes(raw.stage_theme) ? raw.stage_theme : "studio";
+  const stage_theme = STAGE_THEMES.includes(raw.stage_theme) ? raw.stage_theme : "minimal";
+  const outfit = OUTFIT_SETS.includes(raw.outfit) ? raw.outfit : "default";
 
   if (!Array.isArray(raw.agents) || raw.agents.length < 2) {
     throw new Error(`Team "${name}" must have at least 2 agents.`);
@@ -190,11 +388,9 @@ export function normalizeTeam(raw, opts = {}) {
     return { ...norm, id: uniqueId };
   });
 
-  // Ensure critic_loop has a critic flag (default to last agent if none marked)
   if (mode === "critic_loop" && !agents.some((a) => a.is_critic)) {
     agents[agents.length - 1].is_critic = true;
   }
-  // Ensure debate has a synthesizer flag (default to last agent if none marked)
   if (mode === "debate" && !agents.some((a) => a.is_synthesizer)) {
     agents[agents.length - 1].is_synthesizer = true;
   }
@@ -203,19 +399,22 @@ export function normalizeTeam(raw, opts = {}) {
   const maxRounds = clampInt(rawLoop.max_rounds, 1, 5, mode === "critic_loop" ? 3 : 1);
   const targetScore = clampNumber(rawLoop.target_score, 1, 10, 8.5);
   const debateRounds = clampInt(raw.debate_rounds, 1, 3, 1);
+  const graph = normalizeGraph(raw.graph, agents);
 
   return {
     id,
     name: name.slice(0, 80),
-    icon: String(raw.icon || "🎭").trim().slice(0, 8) || "🎭",
+    icon: String(raw.icon || "").trim().slice(0, 8),
     description: String(raw.description || "").trim().slice(0, 300),
     mode,
     stage_theme,
+    outfit,
     debate_rounds: debateRounds,
     loop: {
       max_rounds: maxRounds,
       target_score: targetScore,
     },
+    graph,
     builtin: Boolean(opts.builtin ?? raw.builtin),
     updated_at: raw.updated_at || new Date().toISOString(),
     agents,
@@ -230,11 +429,14 @@ export function normalizeSettings(raw = {}) {
   const s = raw && typeof raw === "object" ? raw : {};
   return {
     auto_mode: AUTO_MODES.includes(s.auto_mode) ? s.auto_mode : "smart",
-    default_team: typeof s.default_team === "string" && s.default_team.trim()
-      ? slugify(s.default_team, "quick-trio")
-      : "quick-trio",
+    default_team:
+      typeof s.default_team === "string" && s.default_team.trim()
+        ? slugify(s.default_team, "quick-trio")
+        : "quick-trio",
     language: LANGUAGES.includes(s.language) ? s.language : "vi",
-    stage_theme: STAGE_THEMES.includes(s.stage_theme) ? s.stage_theme : "studio",
+    stage_theme: STAGE_THEMES.includes(s.stage_theme) ? s.stage_theme : "minimal",
+    outfit: OUTFIT_SETS.includes(s.outfit) ? s.outfit : "default",
+    logo_theme: LOGO_THEMES.includes(s.logo_theme) ? s.logo_theme : "auto",
     show_prompts: Boolean(s.show_prompts),
   };
 }

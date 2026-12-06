@@ -1,18 +1,19 @@
 import { normalizeTeam } from "./types.mjs";
 
 /**
- * 5 built-in preset teams showcasing every Solomon orchestration mode.
- * Users can use them as-is, edit/override them, duplicate them, or build new ones from scratch.
+ * 5 built-in preset teams showcasing every Solomon orchestration mode,
+ * outfitted with the 20x23 rigged SoloBots cast.
  */
 const RAW_PRESETS = [
   {
     id: "quick-trio",
     name: "Quick Trio — Hỏi đáp sâu",
-    icon: "⚡",
+    icon: "",
     description:
-      "Đội hình mặc định gọn nhẹ cho hỏi đáp hàng ngày: Phân tích nhanh → Phản biện lỗ hổng → Tổng hợp câu trả lời sắc nét.",
+      "Đội hình mặc định gọn nhẹ cho hỏi đáp hàng ngày: Phân tích nhanh -> Phản biện lỗ hổng -> Tổng hợp sắc nét.",
     mode: "pipeline",
-    stage_theme: "studio",
+    stage_theme: "minimal",
+    outfit: "default",
     agents: [
       {
         id: "analyst",
@@ -21,7 +22,7 @@ const RAW_PRESETS = [
         prompt:
           "Bóc tách cốt lõi câu hỏi, xác định mục tiêu thật sự, các giả định quan trọng và đề xuất hướng giải quyết rõ ràng, có cấu trúc.",
         output_hint: "Dàn ý lập luận chính + phương án đề xuất ban đầu.",
-        bot: { color: "sky", head: "visor", accessory: "lens" },
+        bot: { cast: "scout", color: "#3B9EF5", head: "visor", prop: "magnifier", outfit: [] },
       },
       {
         id: "critic",
@@ -30,7 +31,7 @@ const RAW_PRESETS = [
         prompt:
           "Đóng vai phản biện sắc bén: chỉ ra điểm mù, rủi ro, trường hợp biên, hoặc giả định yếu trong phần phân tích trước. Đưa ra cải tiến cụ thể, không khen xã giao.",
         output_hint: "2–4 điểm phản biện trọng yếu + đề xuất khắc phục.",
-        bot: { color: "amber", head: "horns", accessory: "shield" },
+        bot: { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", outfit: [] },
       },
       {
         id: "synthesizer",
@@ -39,18 +40,19 @@ const RAW_PRESETS = [
         prompt:
           "Kết hợp điểm mạnh của phần phân tích và các góp ý phản biện thành câu trả lời cuối cùng mạch lạc, thực tế, dễ áp dụng ngay cho người dùng.",
         output_hint: "Câu trả lời hoàn chỉnh, rõ hành động tiếp theo.",
-        bot: { color: "indigo", head: "crown", accessory: "spark" },
+        bot: { cast: "idea", color: "#9B5CF6", head: "antenna", prop: "book", outfit: [] },
       },
     ],
   },
   {
     id: "devils-council",
     name: "Hội đồng Tranh biện",
-    icon: "⚖️",
+    icon: "",
     description:
       "3 góc nhìn đối lập tranh luận độc lập (Chiến lược gia, Phản biện, Thực dụng) trước khi Chủ toạ chốt quyết định kèm đánh đổi.",
     mode: "debate",
-    stage_theme: "arena",
+    stage_theme: "minimal",
+    outfit: "default",
     debate_rounds: 1,
     agents: [
       {
@@ -59,7 +61,7 @@ const RAW_PRESETS = [
         role: "Bold Strategist",
         prompt:
           "Bảo vệ phương án tham vọng, nhìn xa, tối ưu đòn bẩy dài hạn và lợi thế khác biệt. Nêu rõ cơ hội lớn nhất nếu làm tới nơi tới chốn.",
-        bot: { color: "rose", head: "cat", accessory: "spark" },
+        bot: { cast: "cross", color: "#F0435A", head: "cat", prop: "none", outfit: [] },
       },
       {
         id: "skeptic",
@@ -67,7 +69,7 @@ const RAW_PRESETS = [
         role: "Devil's Advocate",
         prompt:
           "Phản biện không khoan nhượng: tìm lý do khiến kế hoạch thất bại, chi phí ẩn, rủi ro thực thi và giả định ngây thơ. Không tự làm mềm lập luận.",
-        bot: { color: "amber", head: "horns", accessory: "shield" },
+        bot: { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", outfit: [] },
       },
       {
         id: "pragmatist",
@@ -75,7 +77,7 @@ const RAW_PRESETS = [
         role: "Pragmatic Builder",
         prompt:
           "Đặt mọi thứ xuống mặt đất: phiên bản nhỏ nhất làm được trong tuần này là gì? Nguồn lực, thời gian và đường đi ít rủi ro nhất là gì?",
-        bot: { color: "emerald", head: "dual", accessory: "terminal" },
+        bot: { cast: "empirical", color: "#16B47E", head: "antenna2", prop: "none", outfit: [] },
       },
       {
         id: "chair",
@@ -84,18 +86,19 @@ const RAW_PRESETS = [
         is_synthesizer: true,
         prompt:
           "Cân đo cả 3 góc nhìn, lập bảng đánh đổi ngắn gọn và đưa ra khuyến nghị rõ ràng: nên chọn hướng nào, làm gì trước và cần đề phòng điều gì.",
-        bot: { color: "indigo", head: "crown", accessory: "book" },
+        bot: { cast: "chief", color: "#2563EB", head: "cat", prop: "book", outfit: [] },
       },
     ],
   },
   {
     id: "critic-loop",
     name: "Viết & Chấm điểm (Loop)",
-    icon: "🔁",
+    icon: "",
     description:
-      "Tác giả viết nháp → Giám khảo chấm thang 10 và chỉ lỗi cụ thể → Tự động lặp tối đa 3 vòng đến khi đạt ≥ 8.5/10, luôn giữ bản cao điểm nhất.",
+      "Tác giả viết nháp -> Giám khảo chấm thang 10 và chỉ lỗi cụ thể -> Tự động lặp tối đa 3 vòng đến khi đạt >= 8.5/10, luôn giữ bản cao điểm nhất.",
     mode: "critic_loop",
-    stage_theme: "lab",
+    stage_theme: "minimal",
+    outfit: "default",
     loop: { max_rounds: 3, target_score: 8.5 },
     agents: [
       {
@@ -105,7 +108,7 @@ const RAW_PRESETS = [
         prompt:
           "Viết/soạn thảo nội dung chất lượng cao theo yêu cầu người dùng. Nếu đây là vòng sửa, phải xử lý triệt để từng góp ý của Giám khảo và nâng rõ độ sắc nét.",
         output_hint: "Bản thảo hoàn chỉnh của vòng hiện tại.",
-        bot: { color: "violet", head: "antenna", accessory: "pen" },
+        bot: { cast: "idea", color: "#9B5CF6", head: "antenna", prop: "pen", outfit: [] },
       },
       {
         id: "judge",
@@ -115,18 +118,19 @@ const RAW_PRESETS = [
         prompt:
           "Chấm điểm khắt khe bản thảo theo thang 0–10 (độ rõ ràng, độ chính xác, chiều sâu, tính thuyết phục). BẮT BUỘC truyền tham số `score` (số 0–10) và liệt kê rõ những chỗ cần sửa cụ thể nếu dưới ngưỡng.",
         output_hint: "Điểm số + nhận xét chi tiết theo tiêu chí + danh sách việc cần sửa.",
-        bot: { color: "gold", head: "cap", accessory: "chart" },
+        bot: { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", outfit: [] },
       },
     ],
   },
   {
     id: "code-squad",
     name: "Đội Kỹ thuật & Review",
-    icon: "🛠️",
+    icon: "",
     description:
-      "Kiến trúc sư thiết kế (có điểm dừng chờ bạn duyệt) → Lập trình viên triển khai → Security & QA soi lỗi trước khi chốt.",
+      "Kiến trúc sư thiết kế (có điểm dừng chờ bạn duyệt) -> Lập trình viên triển khai -> Security & QA soi lỗi trước khi chốt.",
     mode: "pipeline",
-    stage_theme: "lab",
+    stage_theme: "minimal",
+    outfit: "default",
     agents: [
       {
         id: "architect",
@@ -136,7 +140,7 @@ const RAW_PRESETS = [
         prompt:
           "Thiết kế kiến trúc tối giản, sạch sẽ, nêu rõ ranh giới module, cấu trúc dữ liệu, trade-off và các ca biên quan trọng trước khi viết code.",
         output_hint: "Bản thiết kế ngắn gọn để người dùng duyệt trước khi triển khai.",
-        bot: { color: "indigo", head: "crown", accessory: "chart" },
+        bot: { cast: "lead", color: "#5B5BE6", head: "antenna2", prop: "book", outfit: [] },
       },
       {
         id: "builder",
@@ -144,7 +148,7 @@ const RAW_PRESETS = [
         role: "Senior Engineer",
         prompt:
           "Triển khai mã nguồn rõ ràng, đúng thiết kế đã duyệt, xử lý lỗi chặt chẽ và tránh over-engineering.",
-        bot: { color: "emerald", head: "dual", accessory: "terminal" },
+        bot: { cast: "experiment", color: "#22C55E", head: "antenna", prop: "none", outfit: [] },
       },
       {
         id: "reviewer",
@@ -152,18 +156,19 @@ const RAW_PRESETS = [
         role: "Code & Security Reviewer",
         prompt:
           "Soi bug tiềm ẩn, race condition, lỗ hổng bảo mật, edge case và hiệu năng trong bản triển khai. Đề xuất bản vá cụ thể hoặc xác nhận đạt chuẩn.",
-        bot: { color: "coral", head: "visor", accessory: "shield" },
+        bot: { cast: "scout", color: "#3B9EF5", head: "visor", prop: "magnifier", outfit: [] },
       },
     ],
   },
   {
     id: "smart-router",
     name: "Đội Điều phối Thông minh",
-    icon: "🧭",
+    icon: "",
     description:
       "Trưởng nhóm Solomon tự đánh giá bài toán và chỉ triệu tập đúng những chuyên gia cần thiết lên sân khấu (bỏ qua vai không cần).",
     mode: "auto_router",
-    stage_theme: "studio",
+    stage_theme: "minimal",
+    outfit: "default",
     agents: [
       {
         id: "lead",
@@ -171,7 +176,7 @@ const RAW_PRESETS = [
         role: "Smart Coordinator",
         prompt:
           "Đọc kỹ yêu cầu của người dùng, xác định bản chất vấn đề và chọn 2–3 chuyên gia phù hợp nhất từ danh sách bằng tham số `selected_agents`. Cuối phiên, bạn sẽ tổng hợp kết quả từ các chuyên gia đã triệu tập.",
-        bot: { color: "violet", head: "crown", accessory: "spark" },
+        bot: { cast: "lead", color: "#14B8A6", head: "antenna2", prop: "book", outfit: [] },
       },
       {
         id: "researcher",
@@ -179,7 +184,7 @@ const RAW_PRESETS = [
         role: "Deep Researcher",
         prompt:
           "Hệ thống hoá kiến thức nền, bằng chứng, so sánh các hướng tiếp cận hiện có và tránh suy đoán vô căn cứ.",
-        bot: { color: "sky", head: "visor", accessory: "lens" },
+        bot: { cast: "scout", color: "#3B9EF5", head: "visor", prop: "magnifier", outfit: [] },
       },
       {
         id: "strategist",
@@ -187,7 +192,7 @@ const RAW_PRESETS = [
         role: "Product & Strategy",
         prompt:
           "Định vị giá trị, ưu tiên hoá theo tác động/chi phí và đề xuất lộ trình thực thi sắc nét.",
-        bot: { color: "rose", head: "cat", accessory: "chart" },
+        bot: { cast: "cross", color: "#F0435A", head: "cat", prop: "pen", outfit: [] },
       },
       {
         id: "engineer",
@@ -195,7 +200,7 @@ const RAW_PRESETS = [
         role: "Technical Builder",
         prompt:
           "Đưa ra phương án kỹ thuật, kiến trúc hoặc mã nguồn cụ thể, khả thi và dễ bảo trì.",
-        bot: { color: "emerald", head: "dual", accessory: "terminal" },
+        bot: { cast: "empirical", color: "#16B47E", head: "antenna2", prop: "none", outfit: [] },
       },
       {
         id: "critic",
@@ -203,7 +208,7 @@ const RAW_PRESETS = [
         role: "Risk & Quality Auditor",
         prompt:
           "Tìm rủi ro, lỗ hổng logic, giả định ẩn và đề xuất cách kiểm chứng thực tế.",
-        bot: { color: "amber", head: "horns", accessory: "shield" },
+        bot: { cast: "novelty", color: "#64748B", head: "antenna", eye: "#7dd3fc", prop: "stamp", outfit: [] },
       },
     ],
   },

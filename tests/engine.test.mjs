@@ -157,3 +157,92 @@ test("approval gate supports revise with feedback and then approve", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("staged ready mode supports manual Run, Canvas team sync, and Stop", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const staged = engine.startRun({
+      goal: "Khảo sát thị trường game indie 2026",
+      team_id: "quick-trio",
+      outfit: "xmas",
+      auto_start: false,
+    });
+    assert.equal(staged.run.status, "ready");
+    assert.equal(staged.brief, null);
+    assert.equal(staged.run.team.outfit, "xmas");
+    assert.equal(staged.run.agent_states.analyst.status, "pending");
+
+    const started = engine.startPreparedRun(staged.run.run_id);
+    assert.equal(started.run.status, "running");
+    assert.equal(started.brief.agent_id, "analyst");
+    assert.equal(started.run.agent_states.analyst.status, "running");
+
+    const stopped = engine.cancelRun(staged.run.run_id);
+    assert.equal(stopped.status, "cancelled");
+    assert.equal(stopped.agent_states.analyst.status, "pending");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("graph mode executes parallel waves simultaneously before advancing to synthesizer", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const start = engine.startRun({
+      goal: "Phân tích thị trường game",
+      mode: "graph",
+      custom_agents: [
+        { id: "market", name: "Thị trường", role: "Market", prompt: "Phân tích quy mô", bot: { color: "#3B9EF5", head: "visor", outfit: ["beach"] } },
+        { id: "competitor", name: "Đối thủ", role: "Competitor", prompt: "Soi đối thủ", bot: { color: "#F59E0B", head: "hat", outfit: ["pool"] } },
+        { id: "chair", name: "Chủ toạ", role: "Chair", prompt: "Tổng hợp", bot: { color: "#5B5BE6", head: "antenna2" } },
+      ],
+      graph: {
+        edges: [
+          { from: "__input__", to: "market" },
+          { from: "__input__", to: "competitor" },
+          { from: "market", to: "chair" },
+          { from: "competitor", to: "chair" },
+          { from: "chair", to: "__output__" },
+        ],
+      },
+    });
+    const runId = start.run.run_id;
+    // Wave 0: both market & competitor run simultaneously
+    assert.equal(start.run.agent_states.market.status, "running");
+    assert.equal(start.run.agent_states.competitor.status, "running");
+    assert.equal(start.run.agent_states.chair.status, "pending");
+
+    // Can complete competitor first (out of array order within same parallel wave!)
+    const s1 = engine.completeStep({
+      run_id: runId,
+      agent_id: "competitor",
+      speech: "Đã quét đối thủ",
+      output: "Bản đồ đối thủ",
+    });
+    assert.equal(s1.run.agent_states.competitor.status, "done");
+    assert.equal(s1.run.agent_states.market.status, "running");
+    assert.equal(s1.run.agent_states.chair.status, "pending");
+    assert.equal(s1.brief.agent_id, "market");
+
+    // Completing market advances to Wave 1 (chair)
+    const s2 = engine.completeStep({
+      run_id: runId,
+      agent_id: "market",
+      speech: "Đã phân tích quy mô",
+      output: "Báo cáo quy mô",
+    });
+    assert.equal(s2.run.agent_states.chair.status, "running");
+    assert.equal(s2.brief.agent_id, "chair");
+
+    const s3 = engine.completeStep({
+      run_id: runId,
+      agent_id: "chair",
+      speech: "Đã chốt khuyến nghị",
+      output: "Khuyến nghị cuối",
+    });
+    assert.equal(s3.run.status, "completed");
+    assert.equal(s3.run.final_output, "Khuyến nghị cuối");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

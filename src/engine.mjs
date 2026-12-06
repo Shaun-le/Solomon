@@ -1,13 +1,13 @@
 import crypto from "node:crypto";
-import { normalizeTeam } from "./types.mjs";
+import { normalizeTeam, OUTFIT_SETS } from "./types.mjs";
 
 const MAX_FEED = 60;
 
 /**
  * Multi-agent stage orchestration engine.
- * Manages active and persisted runs, turn scheduling across 4 modes
- * (pipeline, debate, critic_loop, auto_router), score-gated loops,
- * human approval gates, and live stage state for the MCP App UI.
+ * Manages active and persisted runs, turn scheduling across 5 modes
+ * (pipeline, debate, critic_loop, auto_router, graph parallel waves),
+ * manual ready -> Run lifecycle, score-gated loops, and human approval gates.
  */
 export class StageEngine {
   /**
@@ -71,10 +71,22 @@ export class StageEngine {
   // ---------------------------------------------------------------- start run
 
   /**
-   * Start a new multi-agent stage session and return both the run state
-   * and the first agent's brief.
+   * Create a new multi-agent stage session.
+   * When auto_start is true (default), immediately activates the first wave/turn.
+   * When auto_start is false, prepares the stage in "ready" state waiting for the user to click Run.
    */
-  startRun({ goal, team_id, custom_agents, mode, title, context, stage_theme }) {
+  startRun({
+    goal,
+    team_id,
+    custom_agents,
+    mode,
+    title,
+    context,
+    stage_theme,
+    outfit,
+    graph,
+    auto_start = true,
+  }) {
     const cleanGoal = String(goal || "").trim();
     if (!cleanGoal) {
       throw new Error("Cần cung cấp `goal` (câu hỏi hoặc mục tiêu cho sân khấu agent).");
@@ -88,10 +100,12 @@ export class StageEngine {
         {
           id: "ad-hoc",
           name: title || "Đội tuỳ biến nhanh",
-          icon: "✨",
+          icon: "",
           description: "Đội hình tạo tức thời cho phiên này.",
-          mode: mode || "pipeline",
-          stage_theme: stage_theme || settings.stage_theme || "studio",
+          mode: mode || (graph?.edges?.length ? "graph" : "pipeline"),
+          stage_theme: stage_theme || settings.stage_theme || "minimal",
+          outfit: OUTFIT_SETS.includes(outfit) ? outfit : settings.outfit || "default",
+          graph,
           agents: custom_agents,
         },
         { builtin: false }
@@ -102,26 +116,22 @@ export class StageEngine {
       if (!team) {
         throw new Error(`Không tìm thấy đội "${targetId}".`);
       }
-      if (stage_theme) {
-        team = { ...team, stage_theme };
+      if (stage_theme || outfit || graph) {
+        team = normalizeTeam(
+          {
+            ...team,
+            stage_theme: stage_theme || team.stage_theme,
+            outfit: OUTFIT_SETS.includes(outfit) ? outfit : team.outfit,
+            graph: graph || team.graph,
+          },
+          { builtin: team.builtin }
+        );
       }
     }
 
     const now = new Date().toISOString();
     const runId = this.newRunId();
-    const agentStates = {};
-    for (const a of team.agents) {
-      agentStates[a.id] = {
-        status: "pending",
-        speech: "",
-        output: "",
-        round: 0,
-        score: null,
-        notes: [],
-        updated_at: now,
-      };
-    }
-
+    const agentStates = this.initAgentStates(team.agents, now);
     const queue = this.buildInitialQueue(team);
 
     const run = {
@@ -130,7 +140,7 @@ export class StageEngine {
       goal: cleanGoal,
       context: String(context || "").trim().slice(0, 6000),
       team,
-      status: "running",
+      status: auto_start === false ? "ready" : "running",
       created_at: now,
       updated_at: now,
       queue,
@@ -157,82 +167,281 @@ export class StageEngine {
 
     this.pushFeed(run, {
       kind: "start",
-      text: `Khởi chạy ${team.icon} ${team.name} (${team.agents.length} agent)`,
+      text:
+        auto_start === false
+          ? `Sẵn sàng: ${team.name} (${team.agents.length} agent)`
+          : `Khởi chạy ${team.name} (${team.agents.length} agent)`,
     });
 
-    this.activateCurrentTurn(run, null);
+    if (auto_start !== false) {
+      this.activateCurrentTurn(run, null);
+    }
     this.persist(run);
 
     return {
       run,
-      brief: this.buildCurrentBrief(run),
+      brief: auto_start !== false ? this.buildCurrentBrief(run) : null,
     };
+  }
+
+  initAgentStates(agents, now = new Date().toISOString()) {
+    const states = {};
+    for (const a of agents) {
+      states[a.id] = {
+        status: "pending",
+        speech: "",
+        output: "",
+        round: 0,
+        score: null,
+        notes: [],
+        updated_at: now,
+      };
+    }
+    return states;
+  }
+
+  /**
+   * Start a prepared ("ready") run, or re-run a completed/cancelled run from scratch.
+   */
+  startPreparedRun(runId) {
+    const run = this.getRun(runId);
+    if (!run) throw new Error(`Không tìm thấy phiên "${runId}".`);
+    if (run.status === "running") {
+      return { run, brief: this.buildCurrentBrief(run) };
+    }
+    const now = new Date().toISOString();
+    run.status = "running";
+    run.cursor = 0;
+    run.handoff = null;
+    run.pending_approval = null;
+    run.revision_feedback = null;
+    run.selected_specialists = null;
+    run.history = [];
+    run.final_output = "";
+    run.loop = {
+      round: 1,
+      max_rounds: run.team.loop?.max_rounds || 1,
+      target_score: run.team.loop?.target_score || 8.5,
+      best_score: null,
+      best_round: null,
+      best_output: "",
+      stop_reason: null,
+      history: [],
+    };
+    run.agent_states = this.initAgentStates(run.team.agents, now);
+    run.queue = this.buildInitialQueue(run.team);
+    this.pushFeed(run, {
+      kind: "start",
+      text: `Bắt đầu chạy ${run.team.name}`,
+    });
+    this.activateCurrentTurn(run, null);
+    this.persist(run);
+    return { run, brief: this.buildCurrentBrief(run) };
+  }
+
+  /**
+   * Stop a running or paused run cleanly.
+   */
+  cancelRun(runId) {
+    const run = this.getRun(runId);
+    if (!run) throw new Error(`Không tìm thấy phiên "${runId}".`);
+    const now = new Date().toISOString();
+    run.status = "cancelled";
+    run.handoff = null;
+    run.pending_approval = null;
+    for (const st of Object.values(run.agent_states || {})) {
+      if (st.status === "running" || st.status === "waiting") {
+        st.status = "pending";
+        st.speech = "";
+        st.updated_at = now;
+      }
+    }
+    this.pushFeed(run, { kind: "stop", text: "Đã dừng phiên" });
+    this.persist(run);
+    return run;
+  }
+
+  /**
+   * Update a run's team (e.g. after editing agents/graph/outfits in Canvas).
+   * If the run has not finished or is ready/cancelled, rebuilds queue cleanly;
+   * if currently running, updates bot visuals/outfits in-place without losing progress.
+   */
+  updateRunTeam(runId, rawTeam) {
+    const run = this.getRun(runId);
+    if (!run) throw new Error(`Không tìm thấy phiên "${runId}".`);
+    const team = normalizeTeam(rawTeam, { builtin: Boolean(rawTeam?.builtin) });
+    run.team = team;
+
+    if (run.status === "ready" || run.status === "cancelled" || run.status === "completed") {
+      const now = new Date().toISOString();
+      run.agent_states = this.initAgentStates(team.agents, now);
+      run.queue = this.buildInitialQueue(team);
+      run.cursor = 0;
+      run.handoff = null;
+      run.pending_approval = null;
+      run.status = "ready";
+      run.loop.max_rounds = team.loop?.max_rounds || 1;
+      run.loop.target_score = team.loop?.target_score || 8.5;
+    } else {
+      // Preserve active progress while keeping agent_states in sync
+      const now = new Date().toISOString();
+      for (const a of team.agents) {
+        if (!run.agent_states[a.id]) {
+          run.agent_states[a.id] = {
+            status: "pending",
+            speech: "",
+            output: "",
+            round: 0,
+            score: null,
+            notes: [],
+            updated_at: now,
+          };
+        }
+      }
+    }
+    this.persist(run);
+    return run;
   }
 
   buildInitialQueue(team) {
     const agents = team.agents;
+
+    if (team.mode === "graph" && team.graph && Array.isArray(team.graph.edges) && team.graph.edges.length) {
+      return this.buildGraphWavesQueue(agents, team.graph.edges);
+    }
+
     if (team.mode === "debate") {
       const synth = agents.find((a) => a.is_synthesizer) || agents[agents.length - 1];
       const panelists = agents.filter((a) => a.id !== synth.id);
       const rounds = team.debate_rounds || 1;
       const q = [];
+      let w = 0;
       for (let r = 1; r <= rounds; r += 1) {
         for (const p of panelists) {
           q.push({
             agent_id: p.id,
             phase: r === 1 ? "opening" : "rebuttal",
             round: r,
+            wave: w++,
+            done: false,
           });
         }
       }
-      q.push({ agent_id: synth.id, phase: "synthesis", round: rounds });
+      q.push({ agent_id: synth.id, phase: "synthesis", round: rounds, wave: w++, done: false });
       return q;
     }
 
     if (team.mode === "critic_loop") {
       const critic = agents.find((a) => a.is_critic) || agents[agents.length - 1];
       const producers = agents.filter((a) => a.id !== critic.id);
+      let w = 0;
       return [
-        ...producers.map((p) => ({ agent_id: p.id, phase: "produce", round: 1 })),
-        { agent_id: critic.id, phase: "critique", round: 1 },
+        ...producers.map((p) => ({ agent_id: p.id, phase: "produce", round: 1, wave: w++, done: false })),
+        { agent_id: critic.id, phase: "critique", round: 1, wave: w++, done: false },
       ];
     }
 
     if (team.mode === "auto_router") {
-      return [{ agent_id: agents[0].id, phase: "route", round: 1 }];
+      return [{ agent_id: agents[0].id, phase: "route", round: 1, wave: 0, done: false }];
     }
 
-    // Default: pipeline
-    return agents.map((a) => ({ agent_id: a.id, phase: "execute", round: 1 }));
+    // Default: pipeline (sequential waves)
+    return agents.map((a, idx) => ({ agent_id: a.id, phase: "execute", round: 1, wave: idx, done: false }));
+  }
+
+  buildGraphWavesQueue(agents, edges) {
+    const ids = agents.map((a) => a.id);
+    const idSet = new Set(ids);
+    const inDeg = new Map(ids.map((id) => [id, 0]));
+    const adj = new Map(ids.map((id) => [id, []]));
+
+    for (const e of edges) {
+      if (idSet.has(e.from) && idSet.has(e.to) && e.from !== e.to) {
+        adj.get(e.from).push(e.to);
+        inDeg.set(e.to, inDeg.get(e.to) + 1);
+      }
+    }
+
+    const placed = new Set();
+    const queue = [];
+    let wave = 0;
+
+    while (placed.size < ids.length) {
+      const ready = ids.filter((id) => !placed.has(id) && inDeg.get(id) === 0);
+      if (!ready.length) {
+        // Cycle fallback: place remaining agents in one wave
+        for (const id of ids) {
+          if (!placed.has(id)) {
+            placed.add(id);
+            queue.push({ agent_id: id, phase: "execute", round: 1, wave, done: false });
+          }
+        }
+        break;
+      }
+      for (const id of ready) {
+        placed.add(id);
+        queue.push({ agent_id: id, phase: "execute", round: 1, wave, done: false });
+      }
+      for (const id of ready) {
+        for (const next of adj.get(id)) {
+          inDeg.set(next, Math.max(0, inDeg.get(next) - 1));
+        }
+      }
+      wave += 1;
+    }
+
+    return queue;
+  }
+
+  getActiveWaveTurns(run) {
+    const head = run.queue[run.cursor];
+    if (!head) return [];
+    const targetWave = head.wave;
+    const turns = [];
+    for (let i = run.cursor; i < run.queue.length; i += 1) {
+      const item = run.queue[i];
+      if (targetWave !== undefined) {
+        if (item.wave !== targetWave) break;
+      } else if (i !== run.cursor) {
+        break;
+      }
+      if (!item.done) turns.push({ turn: item, index: i });
+    }
+    return turns;
   }
 
   activateCurrentTurn(run, fromAgentId) {
-    const turn = run.queue[run.cursor];
-    if (!turn) {
+    const activeWave = this.getActiveWaveTurns(run);
+    if (!activeWave.length) {
       run.status = "completed";
       run.handoff = null;
       return;
     }
-    const agent = run.team.agents.find((a) => a.id === turn.agent_id);
-    const st = run.agent_states[turn.agent_id];
-    st.status = "running";
-    st.round = turn.round;
-    st.speech = this.defaultThinkingLabel(turn.phase);
-    st.updated_at = new Date().toISOString();
+    const now = new Date().toISOString();
+    for (const { turn } of activeWave) {
+      const st = run.agent_states[turn.agent_id];
+      if (!st) continue;
+      st.status = "running";
+      st.round = turn.round;
+      st.speech = this.defaultThinkingLabel(turn.phase);
+      st.updated_at = now;
+    }
 
-    if (fromAgentId && fromAgentId !== turn.agent_id) {
+    const firstTurn = activeWave[0].turn;
+    const agent = run.team.agents.find((a) => a.id === firstTurn.agent_id);
+    if (fromAgentId && fromAgentId !== firstTurn.agent_id) {
       const fromAgent = run.team.agents.find((a) => a.id === fromAgentId);
       run.handoff = {
         from: fromAgentId,
-        to: turn.agent_id,
-        label: `${fromAgent?.name || fromAgentId} → ${agent?.name || turn.agent_id}`,
-        at: new Date().toISOString(),
+        to: firstTurn.agent_id,
+        label: `${fromAgent?.name || fromAgentId} -> ${agent?.name || firstTurn.agent_id}`,
+        at: now,
       };
       this.pushFeed(run, {
         kind: "handoff",
-        agent_id: turn.agent_id,
+        agent_id: firstTurn.agent_id,
         agent_name: agent?.name,
-        text: `Chuyển gậy: ${fromAgent?.name || fromAgentId} → ${agent?.name || turn.agent_id}`,
+        text: `Chuyển bước: ${fromAgent?.name || fromAgentId} -> ${agent?.name || firstTurn.agent_id}`,
       });
     } else {
       run.handoff = null;
@@ -242,20 +451,20 @@ export class StageEngine {
   defaultThinkingLabel(phase) {
     switch (phase) {
       case "route":
-        return "Đang chọn chuyên gia phù hợp…";
+        return "Đang điều phối";
       case "opening":
-        return "Đang lập luận mở đầu…";
+        return "Đang lập luận";
       case "rebuttal":
-        return "Đang phản biện chéo…";
+        return "Đang phản biện";
       case "synthesis":
       case "synthesize":
-        return "Đang tổng hợp kết luận…";
+        return "Đang tổng hợp";
       case "critique":
-        return "Đang chấm điểm & soi lỗi…";
+        return "Đang chấm điểm";
       case "produce":
-        return "Đang soạn thảo bản thảo…";
+        return "Đang soạn thảo";
       default:
-        return "Đang suy nghĩ…";
+        return "Đang suy nghĩ";
     }
   }
 
@@ -266,7 +475,7 @@ export class StageEngine {
     if (!run) throw new Error(`Không tìm thấy phiên ${runId}.`);
     const st = run.agent_states[agentId];
     if (!st) throw new Error(`Không có agent "${agentId}" trong phiên ${runId}.`);
-    const text = String(message || "").trim().slice(0, 220);
+    const text = String(message || "").trim().slice(0, 120);
     if (!text) throw new Error("Nội dung `message` không được trống.");
 
     const agent = run.team.agents.find((a) => a.id === agentId);
@@ -286,8 +495,8 @@ export class StageEngine {
   // ------------------------------------------------------------ step complete
 
   /**
-   * Complete the current agent's turn, apply routing / scoring / approval rules,
-   * and return the updated run + next brief (or pause/completion info).
+   * Complete an active agent's turn (supports both sequential and parallel-wave execution),
+   * apply routing / scoring / approval rules, and return the updated run + next brief.
    */
   completeStep({ run_id, agent_id, speech, output, score, selected_agents }) {
     const run = this.getRun(run_id);
@@ -297,25 +506,38 @@ export class StageEngine {
         `Phiên "${run_id}" đang chờ người dùng duyệt bước "${run.pending_approval?.agent_name}". Hãy hỏi người dùng hoặc dùng approve_gate trước.`
       );
     }
+    if (run.status === "ready") {
+      // Allow seamless start if Claude submits directly
+      run.status = "running";
+      this.activateCurrentTurn(run, null);
+    }
     if (run.status !== "running") {
       throw new Error(`Phiên "${run_id}" đã kết thúc (${run.status}).`);
     }
 
-    const turn = run.queue[run.cursor];
-    if (!turn) {
+    const activeWave = this.getActiveWaveTurns(run);
+    if (!activeWave.length) {
       run.status = "completed";
       this.persist(run);
       return { run, brief: null };
     }
-    if (agent_id && turn.agent_id !== agent_id) {
-      throw new Error(
-        `Hiện đang là lượt của agent "${turn.agent_id}", không phải "${agent_id}".`
-      );
+
+    let matched = activeWave[0];
+    if (agent_id) {
+      const found = activeWave.find((w) => w.turn.agent_id === agent_id);
+      if (!found) {
+        const expected = activeWave.map((w) => w.turn.agent_id).join(", ");
+        throw new Error(
+          `Hiện đang là lượt của agent "${expected}", không phải "${agent_id}".`
+        );
+      }
+      matched = found;
     }
 
+    const { turn, index: turnIndex } = matched;
     const agent = run.team.agents.find((a) => a.id === turn.agent_id);
     const st = run.agent_states[turn.agent_id];
-    const cleanSpeech = String(speech || "").trim().slice(0, 180) || "Đã hoàn thành lượt.";
+    const cleanSpeech = String(speech || "").trim().slice(0, 120) || "Đã hoàn tất";
     const cleanOutput = String(output || "").trim();
     if (!cleanOutput) {
       throw new Error("Cần truyền `output` (kết quả thực tế của agent này).");
@@ -335,7 +557,7 @@ export class StageEngine {
     st.updated_at = now;
 
     const record = {
-      step_index: run.cursor,
+      step_index: turnIndex,
       agent_id: agent.id,
       agent_name: agent.name,
       role: agent.role,
@@ -355,10 +577,7 @@ export class StageEngine {
       agent_name: agent.name,
       score: numericScore,
       round: turn.round,
-      text:
-        numericScore !== null
-          ? `${cleanSpeech} (${numericScore}/10)`
-          : cleanSpeech,
+      text: numericScore !== null ? `${cleanSpeech} (${numericScore}/10)` : cleanSpeech,
     });
 
     // Mode-specific branching BEFORE advancing cursor
@@ -369,14 +588,14 @@ export class StageEngine {
     }
 
     // Check human approval gate
-    const hasMoreAfter = run.cursor + 1 < run.queue.length;
+    const hasMoreAfter = turnIndex + 1 < run.queue.length || activeWave.length > 1;
     if (agent.approval_after && hasMoreAfter) {
       st.status = "waiting";
       run.status = "waiting_approval";
       run.pending_approval = {
         agent_id: agent.id,
         agent_name: agent.name,
-        step_index: run.cursor,
+        step_index: turnIndex,
         summary: cleanSpeech,
         output_preview: cleanOutput.slice(0, 600),
       };
@@ -394,6 +613,7 @@ export class StageEngine {
       };
     }
 
+    turn.done = true;
     st.status = "done";
     return this.advanceRun(run, agent.id, cleanOutput);
   }
@@ -405,7 +625,6 @@ export class StageEngine {
     let chosen = Array.isArray(selectedAgents)
       ? selectedAgents.map((id) => String(id).trim()).filter((id) => validIds.has(id))
       : [];
-    // Deduplicate while keeping order
     chosen = [...new Set(chosen)];
     if (chosen.length === 0) {
       chosen = specialists.slice(0, Math.min(2, specialists.length)).map((s) => s.id);
@@ -418,17 +637,18 @@ export class StageEngine {
         run.agent_states[spec.id].speech = "Không cần triệu tập";
       }
     }
+    let nextWave = run.queue.length;
     for (const specId of chosen) {
-      run.queue.push({ agent_id: specId, phase: "specialist", round: 1 });
+      run.queue.push({ agent_id: specId, phase: "specialist", round: 1, wave: nextWave++, done: false });
     }
-    run.queue.push({ agent_id: lead.id, phase: "synthesize", round: 2 });
+    run.queue.push({ agent_id: lead.id, phase: "synthesize", round: 2, wave: nextWave++, done: false });
   }
 
   handleCriticLoopEvaluation(run, critiqueRecord) {
-    const critic = run.team.agents.find((a) => a.is_critic) || run.team.agents[run.team.agents.length - 1];
+    const critic =
+      run.team.agents.find((a) => a.is_critic) || run.team.agents[run.team.agents.length - 1];
     const producers = run.team.agents.filter((a) => a.id !== critic.id);
     const round = critiqueRecord.round;
-    // Latest producer output from this round
     const roundDrafts = run.history.filter(
       (h) => h.round === round && h.phase === "produce"
     );
@@ -458,15 +678,30 @@ export class StageEngine {
     } else {
       const nextRound = round + 1;
       run.loop.round = nextRound;
+      let nextWave = run.queue.length;
       for (const p of producers) {
-        run.queue.push({ agent_id: p.id, phase: "produce", round: nextRound });
+        run.queue.push({ agent_id: p.id, phase: "produce", round: nextRound, wave: nextWave++, done: false });
       }
-      run.queue.push({ agent_id: critic.id, phase: "critique", round: nextRound });
+      run.queue.push({ agent_id: critic.id, phase: "critique", round: nextRound, wave: nextWave++, done: false });
     }
   }
 
   advanceRun(run, fromAgentId, lastOutput) {
-    run.cursor += 1;
+    // Advance cursor past any completed turns at the front of queue
+    while (run.cursor < run.queue.length && run.queue[run.cursor].done) {
+      run.cursor += 1;
+    }
+
+    // If remaining uncompleted turns still belong to the same wave, stay on that wave
+    const stillInWave = this.getActiveWaveTurns(run);
+    if (stillInWave.length && run.agent_states[stillInWave[0].turn.agent_id]?.status === "running") {
+      this.persist(run);
+      return {
+        run,
+        brief: this.buildCurrentBrief(run),
+      };
+    }
+
     if (run.cursor >= run.queue.length) {
       run.status = "completed";
       run.handoff = null;
@@ -479,7 +714,7 @@ export class StageEngine {
         text:
           run.team.mode === "critic_loop" && run.loop.best_score !== null
             ? `Hoàn tất sau ${run.loop.history.length} vòng — bản tốt nhất: ${run.loop.best_score}/10 (vòng #${run.loop.best_round})`
-            : `Đội ${run.team.name} đã hoàn tất!`,
+            : `Đội ${run.team.name} đã hoàn tất`,
       });
       this.persist(run);
       return { run, brief: null };
@@ -509,7 +744,7 @@ export class StageEngine {
 
     if (cleanDecision === "reject" || cleanDecision === "cancel") {
       st.status = "failed";
-      st.speech = cleanFeedback || "Người dùng đã dừng phiên";
+      st.speech = cleanFeedback || "Đã dừng";
       run.status = "cancelled";
       run.pending_approval = null;
       this.pushFeed(run, {
@@ -524,7 +759,7 @@ export class StageEngine {
 
     if (cleanDecision === "revise") {
       st.status = "running";
-      st.speech = "Đang sửa theo góp ý của bạn…";
+      st.speech = "Đang chỉnh sửa";
       run.status = "running";
       run.pending_approval = null;
       run.revision_feedback = cleanFeedback || "Hãy chỉnh sửa lại cho chặt chẽ hơn.";
@@ -539,6 +774,9 @@ export class StageEngine {
     }
 
     // Default: approve
+    if (run.queue[pending.step_index]) {
+      run.queue[pending.step_index].done = true;
+    }
     st.status = "done";
     run.status = "running";
     run.pending_approval = null;
@@ -558,12 +796,19 @@ export class StageEngine {
 
   buildCurrentBrief(run) {
     if (run.status !== "running") return null;
-    const turn = run.queue[run.cursor];
-    if (!turn) return null;
+    const activeWave = this.getActiveWaveTurns(run);
+    if (!activeWave.length) return null;
+    const { turn } = activeWave[0];
     const agent = run.team.agents.find((a) => a.id === turn.agent_id);
     if (!agent) return null;
 
     const extras = [];
+    if (activeWave.length > 1) {
+      const peers = activeWave.map((w) => w.turn.agent_id).join(", ");
+      extras.push(
+        `NHÁNH SONG SONG (${activeWave.length} agent đang chạy cùng lúc: ${peers}): Hãy hoàn thành từng agent trong nhánh song song này bằng \`step_complete\`.`
+      );
+    }
     if (turn.phase === "route") {
       const roster = run.team.agents
         .slice(1)
@@ -586,13 +831,13 @@ export class StageEngine {
       );
     } else if (turn.phase === "critique") {
       extras.push(
-        `GIAI ĐOẠN CHẤM ĐIỂM (Vòng ${turn.round}/${run.loop.max_rounds}, ngưỡng đạt ≥ ${run.loop.target_score}/10): BẮT BUỘC truyền tham số \`score\` (0–10) khi gọi \`step_complete\`. Chấm khắt khe, chỉ rõ lỗi cụ thể nếu dưới ngưỡng.`
+        `GIAI ĐOẠN CHẤM ĐIỂM (Vòng ${turn.round}/${run.loop.max_rounds}, ngưỡng đạt >= ${run.loop.target_score}/10): BẮT BUỘC truyền tham số \`score\` (0–10) khi gọi \`step_complete\`. Chấm khắt khe, chỉ rõ lỗi cụ thể nếu dưới ngưỡng.`
       );
     } else if (turn.phase === "produce" && turn.round > 1) {
       const lastLoop = run.loop.history[run.loop.history.length - 1];
       if (lastLoop) {
         extras.push(
-          `VÒNG CẢI THIỆN #${turn.round}/${run.loop.max_rounds}: Vòng trước đạt ${lastLoop.score}/10 (mục tiêu ≥ ${run.loop.target_score}/10). Hãy sửa triệt để các điểm Giám khảo đã chỉ ra.`
+          `VÒNG CẢI THIỆN #${turn.round}/${run.loop.max_rounds}: Vòng trước đạt ${lastLoop.score}/10 (mục tiêu >= ${run.loop.target_score}/10). Hãy sửa triệt để các điểm Giám khảo đã chỉ ra.`
         );
       }
     }
@@ -612,14 +857,17 @@ export class StageEngine {
       output: h.output,
     }));
 
+    const doneSteps = run.queue.filter((q) => q.done).length;
+
     return {
       run_id: run.run_id,
-      step: `${run.cursor + 1}/${run.queue.length}`,
+      step: `${doneSteps + 1}/${run.queue.length}`,
       agent_id: agent.id,
       agent_name: agent.name,
       role: agent.role,
       phase: turn.phase,
       round: turn.round,
+      parallel_agent_ids: activeWave.map((w) => w.turn.agent_id),
       goal: run.goal,
       context: run.context || undefined,
       instructions: [agent.prompt, ...extras].join("\n\n"),
@@ -640,6 +888,10 @@ export class StageEngine {
    */
   getAppPayload({ runId, initialTab = "stage" } = {}) {
     const run = runId ? this.getRun(runId) : this.getLatestRun();
+    const activeWave = run && run.status === "running" ? this.getActiveWaveTurns(run) : [];
+    const activeIds = activeWave.map((w) => w.turn.agent_id);
+    const doneSteps = run ? run.queue.filter((q) => q.done).length : 0;
+
     return {
       view: initialTab,
       settings: this.store.getSettings(),
@@ -655,15 +907,11 @@ export class StageEngine {
             updated_at: run.updated_at,
             team: run.team,
             cursor: run.cursor,
+            done_steps: doneSteps,
             total_steps: run.queue.length,
-            active_agent_id:
-              run.status === "running" && run.queue[run.cursor]
-                ? run.queue[run.cursor].agent_id
-                : null,
-            active_phase:
-              run.status === "running" && run.queue[run.cursor]
-                ? run.queue[run.cursor].phase
-                : null,
+            active_agent_id: activeIds[0] || null,
+            active_agent_ids: activeIds,
+            active_phase: activeWave[0]?.turn.phase || null,
             agent_states: run.agent_states,
             handoff: run.handoff,
             pending_approval: run.pending_approval,

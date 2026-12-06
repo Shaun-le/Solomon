@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "solomon",
   "display_name": "Solomon — Multi-Agent Stage",
-  "version": "1.0.0",
-  "description": "Customizable multi-agent orchestration with a live pixel-bot stage and team studio right inside Claude Desktop. Zero API keys or external models required.",
-  "long_description": "Solomon turns Claude Desktop into a customizable multi-agent workshop. Design your own teams of pixel-bot agents (Sequential Pipelines, Debate Councils, Critic-Refiner Loops, Auto-Routers, and Human Approval Gates) directly inside Claude's chat via an interactive MCP App. Claude itself powers every agent role on your existing plan — no external API keys, no separate web server.",
+  "version": "2.0.0",
+  "description": "Minimalist animated multi-agent stage and visual workflow canvas inside Claude Desktop. Zero API keys or external models required.",
+  "long_description": "Solomon brings a minimalist animated SoloBots multi-agent stage and visual workflow canvas right inside Claude Desktop. Design parallel agent graphs, pipelines, debate councils, critic-refiner loops, and custom outfits (default, Xmas, Pool, Beach) directly in Claude's chat via an interactive MCP App — powered by Claude on your existing plan.",
   "author": {
     "name": "Lê Hữu Lợi"
   },

@@ -4,16 +4,20 @@ import { fileURLToPath } from "node:url";
 import {
   AUTO_MODES,
   BOT_ACCESSORIES,
-  BOT_COLORS,
+  BOT_CASTS,
   BOT_HEADS,
+  BOT_PROPS,
   LANGUAGES,
+  LOGO_THEMES,
+  OUTFIT_PIECES,
+  OUTFIT_SETS,
   STAGE_THEMES,
   TEAM_MODES,
 } from "./types.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export const SERVER_VERSION = "1.0.0";
+export const SERVER_VERSION = "2.0.0";
 export const SUPPORTED_PROTOCOL_VERSIONS = [
   "2025-11-25",
   "2025-06-18",
@@ -48,13 +52,13 @@ function buildInstructions(store) {
   const settings = store.getSettings();
   const teams = store.listTeams();
   const teamLines = teams
-    .map((t) => `- \`${t.id}\` (${t.icon} ${t.name}, mode: ${t.mode}, ${t.agents.length} agents): ${t.description}`)
+    .map((t) => `- \`${t.id}\` (${t.name}, mode: ${t.mode}, ${t.agents.length} agents): ${t.description}`)
     .join("\n");
 
   let triggerPolicy;
   if (settings.auto_mode === "always") {
     triggerPolicy =
-      "AUTO-STAGE MODE = ALWAYS: Unless the user explicitly asks for a quick direct reply without agents, call `summon_stage` first for every user question so the Solomon pixel-bot stage appears live inside Claude.";
+      "AUTO-STAGE MODE = ALWAYS: Unless the user explicitly asks for a quick direct reply without agents, call `summon_stage` first for every user question so the Solomon stage appears live inside Claude.";
   } else if (settings.auto_mode === "manual") {
     triggerPolicy =
       "AUTO-STAGE MODE = MANUAL: Only call `summon_stage` when the user asks to use Solomon, a team, multi-agent, debate, critic loop, or stage.";
@@ -64,29 +68,30 @@ function buildInstructions(store) {
   }
 
   return [
-    "Solomon is a customizable multi-agent stage plugin inside Claude Desktop. YOU (Claude) play every agent role in turn while Solomon orchestrates the flow (Pipeline, Debate Council, Critic-Refiner Loop, Auto-Router, Human Approval Gates) and renders the live pixel-bot stage right in the conversation.",
+    "Solomon is a minimalist multi-agent stage plugin inside Claude Desktop. YOU (Claude) play every agent role in turn while Solomon orchestrates the flow (Pipeline, Parallel Graph Waves, Debate Council, Critic-Refiner Loop, Auto-Router, Human Approval Gates) and renders the animated SoloBots stage right in the conversation.",
     "",
     triggerPolicy,
-    `Default team: \`${settings.default_team}\`. Preferred UI language: \`${settings.language}\`.`,
+    `Default team: \`${settings.default_team}\`. Preferred UI language: \`${settings.language}\`. Default outfit: \`${settings.outfit}\`.`,
     "",
     "AVAILABLE TEAMS:",
     teamLines,
     "",
-    "EXECUTION LOOP (fast & authentic):",
-    "1. Call `summon_stage(goal, team_id?)` — opens the live Agent Stage AND returns Agent #1's brief immediately. You can also pass `custom_agents` to invent an instant ad-hoc squad.",
+    "EXECUTION LOOP (clean, minimal stage):",
+    "1. Call `summon_stage(goal, team_id?, auto_start?)` — opens the live Solomon Stage. Pass `auto_start: false` when the user wants to inspect or customize the workflow canvas before clicking `Run`; otherwise it starts immediately and returns Agent #1's brief. You can also pass `custom_agents` (and optional `graph` edges for parallel waves) to build an ad-hoc squad.",
     "2. Roleplay the active agent faithfully following its `instructions` and `prior_handoffs`, then call `step_complete(run_id, agent_id, speech, output, score?, selected_agents?)`.",
-    "   - Keep `speech` short, lively, and in-character (1 punchy sentence <= 120 chars) — it appears in that pixel bot's live speech bubble on stage.",
+    "   - Keep `speech` strictly a short status/activity phrase (2–5 words, e.g. 'Đang phân tích', 'Đang phản biện', 'Đã chốt phương án') — NEVER put long output text in `speech`; the stage shows brief activity pills only and never streams output prose.",
     "   - Put the agent's real substantive work in `output`.",
     "   - If the phase is `critique`, ALWAYS pass numeric `score` (0–10).",
     "   - If the phase is `route`, ALWAYS pass `selected_agents` (array of chosen specialist IDs).",
-    "   - For long turns, you may optionally call `agent_speak` once mid-turn to update the bot's bubble.",
+    "   - Mid-turn you may call `agent_speak` with a short 2–5 word activity status (e.g. 'Đang quét đối thủ').",
     "3. `step_complete` immediately returns the next agent's brief. Repeat until status is `completed` or `waiting_approval`.",
     "4. If status is `waiting_approval`, pause and summarize the proposal so the user can click Approve / Revise / Stop on the stage (or reply in chat).",
     "5. When `completed`, present a clear, well-structured final answer to the user.",
     "",
     "CUSTOMIZATION:",
-    "- If the user wants to customize teams, prompts, bot colors/hats/accessories, or auto-stage settings visually, call `open_studio`.",
-    "- If the user asks you in chat to create/edit/delete a team or change settings, call `save_team` / `delete_team` / `set_settings` directly (and optionally `open_studio` so they can see and tweak it).",
+    "- The user can click `Tuỳ chỉnh` on the stage (or you can call `open_studio`) to open the visual Workflow Canvas customizer (drag nodes, connect parallel branches, edit prompts, pick SoloBots characters & outfits: default / xmas / pool / beach).",
+    "- If the user clicks `Run` on a staged session, call `start_stage_run(run_id)` to fetch the first brief and execute the team.",
+    "- If the user asks in chat to create/edit/delete a team or change settings/outfits, call `save_team` / `delete_team` / `set_settings` directly.",
   ].join("\n");
 }
 
@@ -98,7 +103,7 @@ function textResult(text, structured) {
 
 function summarizeRunText(run, brief, waitingApproval) {
   const lines = [
-    `${run.team.icon} ${run.team.name} [${run.run_id}] — status: ${run.status}`,
+    `${run.team.name} [${run.run_id}] — status: ${run.status}`,
     `Mục tiêu: ${run.goal}`,
   ];
   for (const a of run.team.agents) {
@@ -107,7 +112,10 @@ function summarizeRunText(run, brief, waitingApproval) {
     const speechPart = st.speech ? ` — "${st.speech}"` : "";
     lines.push(`- ${a.name} (${a.id}): ${st.status || "pending"}${scorePart}${speechPart}`);
   }
-  if (waitingApproval) {
+  if (run.status === "ready") {
+    lines.push("");
+    lines.push("SÂN KHẤU ĐÃ SẴN SÀNG: Người dùng có thể bấm `Run` để bắt đầu hoặc `Tuỳ chỉnh` để mở Canvas chỉnh sửa đội hình.");
+  } else if (waitingApproval) {
     lines.push("");
     lines.push(
       `CHỜ DUYỆT tại bước ${waitingApproval.agent_name}: hãy tóm tắt kết quả cho người dùng duyệt trực tiếp trên sân khấu (hoặc gọi approve_gate sau khi người dùng trả lời).`
@@ -159,9 +167,36 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       bot: {
         type: "object",
         properties: {
-          color: { type: "string", enum: BOT_COLORS },
+          cast: { type: "string", enum: BOT_CASTS },
+          color: { type: "string", description: "Hex color (#RRGGBB) or palette name." },
           head: { type: "string", enum: BOT_HEADS },
+          prop: { type: "string", enum: BOT_PROPS },
           accessory: { type: "string", enum: BOT_ACCESSORIES },
+          outfit: {
+            type: "array",
+            items: { type: "string", enum: [...OUTFIT_SETS, ...OUTFIT_PIECES] },
+          },
+        },
+      },
+    },
+  };
+
+  const GRAPH_SCHEMA = {
+    type: "object",
+    properties: {
+      nodes: {
+        type: "object",
+        additionalProperties: {
+          type: "object",
+          properties: { x: { type: "number" }, y: { type: "number" } },
+        },
+      },
+      edges: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["from", "to"],
+          properties: { from: { type: "string" }, to: { type: "string" } },
         },
       },
     },
@@ -172,7 +207,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "summon_stage",
       title: "Solomon: Mở Sân khấu Agent",
       description:
-        "Start a multi-agent stage session in Claude Desktop, render the live pixel-bot stage, and immediately receive the first agent's brief.",
+        "Start or prepare a multi-agent stage session in Claude Desktop, render the live animated SoloBots stage, and return the first agent's brief (when auto_start is true).",
       stage: true,
       readOnly: false,
       inputSchema: {
@@ -194,11 +229,17 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           mode: {
             type: "string",
             enum: TEAM_MODES,
-            description: "Orchestration mode when using custom_agents (default: pipeline).",
+            description: "Orchestration mode when using custom_agents (default: pipeline, or graph if edges provided).",
           },
-          title: { type: "string", description: "Optional short title displayed on stage header." },
+          graph: GRAPH_SCHEMA,
+          outfit: { type: "string", enum: OUTFIT_SETS },
+          title: { type: "string", description: "Optional short title." },
           context: { type: "string", description: "Optional extra background context or constraints." },
           stage_theme: { type: "string", enum: STAGE_THEMES },
+          auto_start: {
+            type: "boolean",
+            description: "If false, opens the stage in ready state so the user can customize in Canvas or click Run.",
+          },
         },
       },
       handler: async (args) => {
@@ -209,10 +250,50 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       },
     },
     {
+      name: "start_stage_run",
+      title: "Solomon: Chạy Sân khấu",
+      description:
+        "Start a staged (ready) Solomon run or re-run an existing run from the beginning, returning Agent #1's brief.",
+      stage: false,
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        required: ["run_id"],
+        properties: {
+          run_id: { type: "string", description: "Run ID to start or re-run." },
+        },
+      },
+      handler: async (args) => {
+        const { run, brief } = engine.startPreparedRun(args.run_id);
+        const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
+        payload.current_brief = brief;
+        return textResult(summarizeRunText(run, brief, null), payload);
+      },
+    },
+    {
+      name: "cancel_run",
+      title: "Solomon: Dừng phiên",
+      description: "Stop an active or paused Solomon stage run immediately.",
+      stage: false,
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        required: ["run_id"],
+        properties: {
+          run_id: { type: "string", description: "Run ID to stop." },
+        },
+      },
+      handler: async (args) => {
+        const run = engine.cancelRun(args.run_id);
+        const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
+        return textResult(`Đã dừng phiên ${run.run_id}.`, payload);
+      },
+    },
+    {
       name: "step_complete",
       title: "Solomon: Hoàn thành lượt Agent",
       description:
-        "Submit the active agent's speech bubble and substantive output, animate the handoff on stage, and receive the next agent's brief (or approval pause / completion).",
+        "Submit the active agent's brief activity status and substantive output, update the live stage, and receive the next agent's brief (or approval pause / completion).",
       stage: false,
       readOnly: false,
       inputSchema: {
@@ -223,7 +304,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           agent_id: { type: "string", description: "ID of the agent currently taking its turn." },
           speech: {
             type: "string",
-            description: "Short lively in-character sentence (<= 120 chars) shown in the bot's speech bubble.",
+            description: "Very short activity status (2–5 words, e.g. 'Đã phân tích xong'). Do NOT put output prose here.",
           },
           output: {
             type: "string",
@@ -262,8 +343,8 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     },
     {
       name: "agent_speak",
-      title: "Solomon: Cập nhật bong bóng thoại",
-      description: "Post a live speech-bubble update for the currently active agent mid-turn.",
+      title: "Solomon: Cập nhật trạng thái hoạt động",
+      description: "Update the brief activity status label for a currently running agent mid-turn (2–5 words, e.g. 'Đang phân tích').",
       stage: false,
       readOnly: false,
       inputSchema: {
@@ -272,7 +353,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         properties: {
           run_id: { type: "string" },
           agent_id: { type: "string" },
-          message: { type: "string", description: "One short sentence shown on stage." },
+          message: { type: "string", description: "Short activity phrase (2–5 words) shown in the floating status pill." },
         },
       },
       handler: async (args) => {
@@ -312,22 +393,22 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     },
     {
       name: "open_studio",
-      title: "Solomon: Mở Studio tuỳ biến",
+      title: "Solomon: Mở Canvas tuỳ chỉnh",
       description:
-        "Open the interactive Solomon Studio MCP App directly inside Claude Desktop so the user can create/edit multi-agent teams, prompts, pixel-bot visuals, and auto-stage settings.",
+        "Open the interactive Solomon Workflow Canvas customizer directly inside Claude Desktop so the user can design agent graphs, prompts, SoloBots appearances, outfits, and settings.",
       stage: true,
       readOnly: true,
       inputSchema: {
         type: "object",
         properties: {
-          team_id: { type: "string", description: "Optional team ID to pre-select in Studio." },
+          team_id: { type: "string", description: "Optional team ID to pre-select in Canvas." },
         },
       },
       handler: async (args) => {
-        const payload = engine.getAppPayload({ initialTab: "studio" });
+        const payload = engine.getAppPayload({ initialTab: "canvas" });
         if (args?.team_id) payload.focus_team_id = args.team_id;
         return textResult(
-          `Đã mở Solomon Studio với ${payload.teams.length} đội agent (chế độ tự động: ${payload.settings.auto_mode}, đội mặc định: ${payload.settings.default_team}).`,
+          `Đã mở Solomon Canvas với ${payload.teams.length} đội agent (chế độ tự động: ${payload.settings.auto_mode}, đội mặc định: ${payload.settings.default_team}).`,
           payload
         );
       },
@@ -365,10 +446,10 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         const settings = store.getSettings();
         const lines = teams.map(
           (t) =>
-            `- ${t.icon} ${t.name} (\`${t.id}\`) [${t.mode}]${t.id === settings.default_team ? " ★ MẶC ĐỊNH" : ""}: ${t.agents.map((a) => a.name).join(" → ")}`
+            `- ${t.name} (\`${t.id}\`) [${t.mode}]${t.id === settings.default_team ? " [DEFAULT]" : ""}: ${t.agents.map((a) => a.name).join(" -> ")}`
         );
         return textResult(
-          `Chế độ tự động: ${settings.auto_mode} | Đội mặc định: ${settings.default_team}\n\n${lines.join("\n")}`,
+          `Chế độ tự động: ${settings.auto_mode} | Đội mặc định: ${settings.default_team} | Trang phục: ${settings.outfit}\n\n${lines.join("\n")}`,
           { teams, settings }
         );
       },
@@ -377,7 +458,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "save_team",
       title: "Solomon: Lưu đội Agent",
       description:
-        "Create a new custom multi-agent team or update an existing team (agents, prompts, mode, loop settings, pixel-bot visuals).",
+        "Create a new custom multi-agent team or update an existing team (agents, workflow graph, prompts, mode, loop settings, SoloBots visuals & outfits).",
       stage: false,
       readOnly: false,
       inputSchema: {
@@ -386,10 +467,11 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         properties: {
           id: { type: "string", description: "Optional slug ID (omit to derive from name)." },
           name: { type: "string" },
-          icon: { type: "string", description: "Emoji icon for the team." },
+          icon: { type: "string" },
           description: { type: "string" },
           mode: { type: "string", enum: TEAM_MODES },
           stage_theme: { type: "string", enum: STAGE_THEMES },
+          outfit: { type: "string", enum: OUTFIT_SETS },
           debate_rounds: { type: "integer", minimum: 1, maximum: 3 },
           loop: {
             type: "object",
@@ -398,6 +480,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
               target_score: { type: "number", minimum: 1, maximum: 10 },
             },
           },
+          graph: GRAPH_SCHEMA,
           agents: {
             type: "array",
             minItems: 2,
@@ -416,7 +499,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           store.saveSettings({ default_team: team.id });
         }
         return textResult(
-          `Đã lưu đội ${team.icon} ${team.name} (\`${team.id}\`) gồm ${team.agents.length} agent [${team.mode}].`,
+          `Đã lưu đội ${team.name} (\`${team.id}\`) gồm ${team.agents.length} agent [${team.mode}].`,
           { team, teams: store.listTeams(), settings: store.getSettings() }
         );
       },
@@ -437,7 +520,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       },
       handler: async (args) => {
         const team = store.duplicateTeam(args.source_id, args.new_name);
-        return textResult(`Đã nhân bản thành ${team.icon} ${team.name} (\`${team.id}\`).`, {
+        return textResult(`Đã nhân bản thành ${team.name} (\`${team.id}\`).`, {
           team,
           teams: store.listTeams(),
           settings: store.getSettings(),
@@ -474,7 +557,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "set_settings",
       title: "Solomon: Cài đặt trình cắm",
       description:
-        "Update Solomon settings: auto_mode ('smart' | 'always' | 'manual'), default_team, language ('vi' | 'en'), stage_theme.",
+        "Update Solomon settings: auto_mode ('smart' | 'always' | 'manual'), default_team, language ('vi' | 'en'), outfit ('default' | 'xmas' | 'pool' | 'beach'), logo_theme.",
       stage: false,
       readOnly: false,
       inputSchema: {
@@ -484,15 +567,38 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           default_team: { type: "string" },
           language: { type: "string", enum: LANGUAGES },
           stage_theme: { type: "string", enum: STAGE_THEMES },
+          outfit: { type: "string", enum: OUTFIT_SETS },
+          logo_theme: { type: "string", enum: LOGO_THEMES },
           show_prompts: { type: "boolean" },
         },
       },
       handler: async (args) => {
         const settings = store.saveSettings(args || {});
         return textResult(
-          `Đã cập nhật cài đặt Solomon: auto_mode=${settings.auto_mode}, default_team=${settings.default_team}, language=${settings.language}.`,
+          `Đã cập nhật cài đặt Solomon: auto_mode=${settings.auto_mode}, default_team=${settings.default_team}, language=${settings.language}, outfit=${settings.outfit}.`,
           { settings, teams: store.listTeams() }
         );
+      },
+    },
+    {
+      name: "update_run_team",
+      title: "Solomon: Cập nhật đội của phiên (App UI)",
+      description: "Sync edited Canvas workflow team onto an active/ready run.",
+      stage: false,
+      appOnly: true,
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        required: ["run_id", "team"],
+        properties: {
+          run_id: { type: "string" },
+          team: { type: "object" },
+        },
+      },
+      handler: async (args) => {
+        const run = engine.updateRunTeam(args.run_id, args.team);
+        const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
+        return textResult("ok", payload);
       },
     },
     {
@@ -506,7 +612,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         type: "object",
         properties: {
           run_id: { type: "string" },
-          tab: { type: "string", enum: ["stage", "studio", "settings"] },
+          tab: { type: "string", enum: ["stage", "canvas", "studio", "settings"] },
         },
       },
       handler: async (args) => {
@@ -549,8 +655,8 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     },
     {
       name: "studio",
-      title: "Solomon: Mở Studio Tuỳ biến",
-      description: "Mở giao diện tạo/chỉnh sửa đội multi-agent, prompt và pixel bot ngay trong Claude.",
+      title: "Solomon: Mở Canvas Tuỳ chỉnh",
+      description: "Mở giao diện Canvas tuỳ chỉnh đội multi-agent, luồng song song, prompt và nhân vật Solomon ngay trong Claude.",
       arguments: [],
     },
     {
@@ -567,9 +673,9 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
   const RESOURCE = {
     uri: STAGE_URI,
     name: "solomon-stage",
-    title: "Solomon: Sân khấu & Studio Multi-Agent",
+    title: "Solomon — Multi-Agent Stage & Canvas",
     description:
-      "Interactive pixel-bot agent stage & team customization studio running inside Claude Desktop.",
+      "Minimalist animated SoloBots multi-agent stage & visual workflow canvas running inside Claude Desktop.",
     mimeType: STAGE_MIME,
   };
 
@@ -638,13 +744,13 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     }
     if (name === "studio") {
       return {
-        description: "Mở Solomon Studio",
+        description: "Mở Solomon Canvas",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: "Hãy gọi `open_studio` để mở Solomon Studio cho tôi tuỳ biến đội multi-agent ngay tại đây.",
+              text: "Hãy gọi `open_studio` để mở màn hình Canvas tuỳ chỉnh đội multi-agent của Solomon ngay tại đây.",
             },
           },
         ],
@@ -742,9 +848,9 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         error: { code: -32600, message: "Invalid JSON-RPC 2.0 message" },
       };
     }
-    if (!("method" in msg)) return null; // response to something we didn't send
+    if (!("method" in msg)) return null;
     const id = msg.id;
-    if (id === undefined || id === null) return null; // notification (initialized, cancelled...)
+    if (id === undefined || id === null) return null;
     if (msg.params !== undefined && (typeof msg.params !== "object" || msg.params === null)) {
       return {
         jsonrpc: "2.0",
