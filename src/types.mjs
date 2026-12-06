@@ -392,6 +392,33 @@ export function normalizeGraph(rawGraph, agents) {
   return { nodes, edges };
 }
 
+function graphHasParallelBranches(graph, agents) {
+  if (!graph || !Array.isArray(graph.edges) || !graph.edges.length) return false;
+  const agentIds = new Set(agents.map((a) => a.id));
+  const outBySource = new Map();
+  const inDeg = new Map(agents.map((a) => [a.id, 0]));
+  let hasAgentEdge = false;
+
+  for (const e of graph.edges) {
+    if (e.from === "__input__" && agentIds.has(e.to)) {
+      outBySource.set("__input__", (outBySource.get("__input__") || 0) + 1);
+    } else if (agentIds.has(e.from) && agentIds.has(e.to) && e.from !== e.to) {
+      hasAgentEdge = true;
+      outBySource.set(e.from, (outBySource.get(e.from) || 0) + 1);
+      inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
+    }
+  }
+
+  for (const count of outBySource.values()) {
+    if (count > 1) return true;
+  }
+  let rootCount = 0;
+  for (const deg of inDeg.values()) {
+    if (deg === 0) rootCount += 1;
+  }
+  return rootCount > 1 && (hasAgentEdge || (outBySource.get("__input__") || 0) > 1);
+}
+
 /**
  * Normalize and validate a team definition.
  * @param {any} raw
@@ -406,7 +433,7 @@ export function normalizeTeam(raw, opts = {}) {
     throw new Error("Team is missing a name.");
   }
   const id = slugify(raw.id || name, "custom-team");
-  const mode = TEAM_MODES.includes(raw.mode) ? raw.mode : "pipeline";
+  let mode = TEAM_MODES.includes(raw.mode) ? raw.mode : "pipeline";
   const stage_theme = STAGE_THEMES.includes(raw.stage_theme) ? raw.stage_theme : "minimal";
   const outfit = OUTFIT_SETS.includes(raw.outfit) ? raw.outfit : "default";
 
@@ -429,6 +456,12 @@ export function normalizeTeam(raw, opts = {}) {
     return { ...norm, id: uniqueId };
   });
 
+  const graph = normalizeGraph(raw.graph, agents);
+  // Automatically honor parallel DAG topology when edges branch even if mode defaulted to "pipeline"
+  if (mode === "pipeline" && graphHasParallelBranches(graph, agents)) {
+    mode = "graph";
+  }
+
   if (mode === "critic_loop" && !agents.some((a) => a.is_critic)) {
     agents[agents.length - 1].is_critic = true;
   }
@@ -450,7 +483,6 @@ export function normalizeTeam(raw, opts = {}) {
   const maxRounds = clampInt(rawLoop.max_rounds, 1, 5, mode === "critic_loop" ? 3 : 1);
   const targetScore = clampNumber(rawLoop.target_score, 1, 10, 8.5);
   const debateRounds = clampInt(raw.debate_rounds, 1, 3, 1);
-  const graph = normalizeGraph(raw.graph, agents);
   const rubric = normalizeRubricLight(raw.rubric);
   const verifiers = normalizeVerifierListLight(raw.verifiers);
 

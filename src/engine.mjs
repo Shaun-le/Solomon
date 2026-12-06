@@ -707,8 +707,22 @@ export class StageEngine {
   buildModeQueue(team) {
     const agents = team.agents;
 
-    if (team.mode === "graph" && team.graph && Array.isArray(team.graph.edges) && team.graph.edges.length) {
+    if ((team.mode === "graph" || team.mode === "pipeline") && team.graph && Array.isArray(team.graph.edges) && team.graph.edges.length) {
       return this.buildGraphWavesQueue(agents, team.graph.edges);
+    }
+
+    // If `mode === "graph"` without explicit edges, auto-infer parallel fan-out -> synthesizer fan-in
+    if (team.mode === "graph") {
+      const explicitSynth = agents.find((a) => a.is_synthesizer);
+      const synth = explicitSynth || (agents.length >= 3 ? agents[agents.length - 1] : null);
+      if (synth) {
+        const workers = agents.filter((a) => a.id !== synth.id);
+        return [
+          ...workers.map((w) => ({ agent_id: w.id, phase: "execute", round: 1, wave: 0, done: false })),
+          { agent_id: synth.id, phase: "synthesis", round: 1, wave: 1, done: false },
+        ];
+      }
+      return agents.map((a) => ({ agent_id: a.id, phase: "execute", round: 1, wave: 0, done: false }));
     }
 
     if (team.mode === "explore_prune") {
@@ -1195,6 +1209,7 @@ export class StageEngine {
       role: agent.role,
       phase: turn.phase,
       round: turn.round,
+      wave: turn.wave ?? 0,
       speech: cleanSpeech,
       output: cleanOutput,
       ...(cleanKeyPoints.length ? { key_points: cleanKeyPoints } : {}),
@@ -1349,8 +1364,29 @@ export class StageEngine {
       }
     }
     let nextWave = run.queue.length;
-    for (const specId of chosen) {
-      run.queue.push({ agent_id: specId, phase: "specialist", round: 1, wave: nextWave++, done: false });
+    const isReviewSpec = (specId) => {
+      const ag = specialists.find((s) => s.id === specId);
+      if (!ag) return false;
+      if (ag.is_critic || ag.is_judge) return true;
+      const hay = `${ag.id} ${ag.name} ${ag.role}`.toLowerCase();
+      return /critic|review|judge|skeptic|audit|qa|phan bien|hoai nghi|giam khao|kiem dinh|bao mat/.test(hay);
+    };
+    const primarySpecs = chosen.filter((id) => !isReviewSpec(id));
+    const reviewSpecs = chosen.filter((id) => isReviewSpec(id));
+
+    // Automatically run independent domain specialists in parallel in one wave,
+    // followed by critic/review specialists (also parallel if multiple), then lead synthesis.
+    if (primarySpecs.length) {
+      const specWave = nextWave++;
+      for (const specId of primarySpecs) {
+        run.queue.push({ agent_id: specId, phase: "specialist", round: 1, wave: specWave, done: false });
+      }
+    }
+    if (reviewSpecs.length) {
+      const reviewWave = nextWave++;
+      for (const specId of reviewSpecs) {
+        run.queue.push({ agent_id: specId, phase: "specialist", round: 1, wave: reviewWave, done: false });
+      }
     }
     run.queue.push({ agent_id: lead.id, phase: "synthesize", round: 2, wave: nextWave++, done: false });
   }
@@ -1637,8 +1673,12 @@ export class StageEngine {
 
     if (turn.phase === "preflight") return [];
 
-    // Graph mode: strictly pass ONLY direct incoming edges (`edge.to === turn.agent_id`)
-    if (run.team.mode === "graph" && Array.isArray(run.team.graph?.edges) && run.team.graph.edges.length) {
+    // Graph mode (or pipeline with explicit graph edges): strictly pass ONLY direct incoming edges (`edge.to === turn.agent_id`)
+    if (
+      (run.team.mode === "graph" || run.team.mode === "pipeline") &&
+      Array.isArray(run.team.graph?.edges) &&
+      run.team.graph.edges.length
+    ) {
       const parentIds = new Set(
         run.team.graph.edges
           .filter((e) => e.to === turn.agent_id && e.from !== "__input__")
@@ -1650,6 +1690,14 @@ export class StageEngine {
         if (parentIds.has(h.agent_id)) latestByParent.set(h.agent_id, h);
       }
       return Array.from(latestByParent.values()).map(formatEntry);
+    }
+
+    // Graph mode with auto-inferred parallel fan-out (no explicit edges): isolate Wave 0 siblings, pass all Wave 0 to Synthesis
+    if (run.team.mode === "graph") {
+      if ((turn.wave ?? 0) === 0) return [];
+      return history
+        .filter((h) => h.phase !== "preflight" && h.wave !== (turn.wave ?? 0))
+        .map(formatEntry);
     }
 
     // Debate mode: Blind Opening in round 1; cross-panelist handoffs in rebuttal; final round in synthesis
@@ -1700,9 +1748,9 @@ export class StageEngine {
       }
     }
 
-    // Pipeline / Auto-Router default (exclude preflight chatter)
+    // Pipeline / Auto-Router default (exclude preflight chatter and any same-wave parallel siblings)
     return history
-      .filter((h) => h.phase !== "preflight")
+      .filter((h) => h.phase !== "preflight" && (h.wave === undefined || h.wave !== turn.wave))
       .slice(-6)
       .map(formatEntry);
   }

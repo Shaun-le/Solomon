@@ -26,12 +26,12 @@ export const SLASH_MODE_ALIASES = {
  * Parse a `/solomon ...`, `@solomon ...`, or `$solomon ...` chat command or MCP prompt input.
  *
  * Supported forms:
- * - `/solomon <goal>` or `@solomon <goal>` -> summon default workflow (or ad-hoc squad) and start running immediately (`auto_start: true`)
- * - `/solomon now|run [@team_id|mode] <goal>` -> explicit alias for immediate execution (`auto_start: true`)
+ * - `/solomon <goal>` or `@solomon <goal>` -> prepare default workflow (or ad-hoc squad) in `ready` preview state (`auto_start: false`) so the user sees workflow info and can edit before clicking Run
+ * - `/solomon now|run [@team_id|mode] <goal>` -> skip preview and start running immediately (`auto_start: true`)
  * - `/solomon create|new|setup|install [description]` -> design & install a workflow via chat
- * - `/solomon debate|loop|explore|router|graph|pipeline <goal>` -> run squad in that mode immediately (`auto_start: true`)
- * - `/solomon @<team_id> <goal>` -> run specific user-installed workflow immediately (`auto_start: true`)
- * - `/solomon plan [@team_id|mode] <goal>` -> opt-in preview before running (`auto_start: false`) so the user can edit on Canvas before clicking Run
+ * - `/solomon debate|loop|explore|router|graph|pipeline <goal>` -> prepare squad in that mode in `ready` preview state (`auto_start: false`)
+ * - `/solomon @<team_id> <goal>` -> prepare specific user-installed workflow in `ready` preview state (`auto_start: false`)
+ * - `/solomon plan [@team_id|mode] <goal>` -> explicit alias for preview-first (`auto_start: false`)
  * - `/solomon studio [team_id]` or `/solomon canvas [team_id]` -> open Workflow Canvas
  * - `/solomon teams` or `/solomon workflows` or `/solomon list` -> list installed workflows & settings
  * - `/solomon view [run_id]` -> reopen latest or specific stage run
@@ -146,7 +146,7 @@ export function parseSolomonCommand(rawInput) {
     ...(target.team_id ? { team_id: target.team_id } : {}),
     ...(target.mode ? { mode: target.mode } : {}),
     goal: target.goal,
-    auto_start: true,
+    auto_start: false,
   };
 }
 
@@ -225,10 +225,10 @@ export function buildSlashPromptMessage(rawInput, teams = []) {
   }
 
   if (parsed.action === "summon") {
-    const isPreview = parsed.auto_start === false;
+    const isPreview = parsed.auto_start !== true;
     const stageAction = isPreview
-      ? "with `auto_start=false` (preview-first): do NOT run `step_complete` yet — the Stage card displays the multi-agent overview while ready and hides it automatically once the user clicks `Run` (on MCP App hosts stop with at most 1 short line; on terminal-only CLIs briefly summarize the agents & waves) and wait until they click `Run` or confirm"
-      : "with `auto_start=true` and immediately execute every agent turn directly via `step_complete` in this same turn without pausing for `Run` or narrating turns in chat, then present the final answer once completed (matching the user's question language)";
+      ? "with `auto_start=false` (preview-first): do NOT run `step_complete` yet — the Stage card displays the full workflow overview (agents, roles, tasks, sequential/parallel waves) while ready and hides it automatically once the user clicks `Run` (on MCP App hosts stop with at most 1 short line; on terminal-only CLIs briefly summarize the agents & waves) and wait until they click `Run` or confirm"
+      : "with `auto_start=true` and immediately execute active waves via parallel isolated subagents (or inline on Claude Desktop) + `step_complete` without pausing for `Run` or narrating turns in chat, then present the final answer once completed (matching the user's question language)";
     const autoParam = isPreview ? "auto_start=false" : "auto_start=true";
 
     if (parsed.team_id) {
@@ -247,24 +247,24 @@ export function buildSlashPromptMessage(rawInput, teams = []) {
       return `Call \`summon_stage\` (${autoParam}) using the user's default workflow (or pick the best matching installed workflow) ${stageAction} for:\n\n${parsed.goal}`;
     }
 
-    return `No workflows are installed yet. Compose 2–4 tailored \`custom_agents\` (and pick the best orchestration \`mode\`) matching the user's goal & language, then call \`summon_stage\` (${autoParam}) ${stageAction}. NEVER call \`save_team\` automatically before or right after the run — after presenting the final answer, properly ask the user whether they would like to save this workflow (and preferred name / default option), STOP, and only call \`save_team(..., user_confirmed: true)\` after they explicitly confirm.\n\nGoal:\n${parsed.goal}`;
+    return `No workflows are installed yet. Compose 2–5 tailored \`custom_agents\` matching the user's goal & language, and automatically choose the best orchestration topology based on task dependencies (prefer parallel \`mode="graph"\` with \`graph.edges\`, \`debate\`, or \`explore_prune\` whenever roles/perspectives are independent; use \`critic_loop\` for iterative polishing, \`auto_router\` for specialist triage, or \`pipeline\` only when steps are strictly sequential), then call \`summon_stage\` (${autoParam}) ${stageAction}. NEVER call \`save_team\` automatically before or right after the run — after presenting the final answer, properly ask the user whether they would like to save this workflow (and preferred name / default option), STOP, and only call \`save_team(..., user_confirmed: true)\` after they explicitly confirm.\n\nGoal:\n${parsed.goal}`;
   }
 
   const teamLine = teams.length
     ? `Installed workflows: ${teams.map((t) => `\`@${t.id}\` (${t.name})`).join(", ")}.`
-    : "Installed workflows: none yet — describe the workflow you want in chat (or run `/solomon create <description>`) to install your first one, or run `/solomon <goal>` / `@solomon <goal>` to spin up and run an ad-hoc squad right away.";
+    : "Installed workflows: none yet — describe the workflow you want in chat (or run `/solomon create <description>`) to install your first one, or run `/solomon <goal>` / `@solomon <goal>` to preview an instant ad-hoc squad before running.";
 
   return [
     "Show a concise cheat sheet of `/solomon` / `@solomon` commands (call `list_teams` if helpful):",
-    "- `/solomon <goal>` or `@solomon <goal>` — summon your workflow (or ad-hoc squad) and run the stage immediately until the final result",
-    "- `/solomon plan <goal>` — preview & edit the squad on Canvas before clicking `Run` (`auto_start: false`)",
+    "- `/solomon <goal>` or `@solomon <goal>` — open your workflow (or ad-hoc squad) in `ready` preview state to review/edit before clicking `Run` (`auto_start: false`)",
+    "- `/solomon now <goal>` — skip preview and run immediately until the final result (`auto_start: true`)",
     "- `/solomon create <description>` — design and install a custom workflow via chat (`save_team`)",
-    "- `/solomon debate <topic>` — run a multi-perspective Debate Council (`debate` mode)",
-    "- `/solomon loop <task>` — run a scored Critic–Refiner loop (`critic_loop` mode)",
-    "- `/solomon explore <goal>` — run Explore-Prune divergence, pairwise judge & crossover (`explore_prune` mode)",
-    "- `/solomon router <goal>` — run a dynamic specialist router (`auto_router` mode)",
-    "- `/solomon graph <goal>` — run parallel DAG branches converging to a synthesis (`graph` mode)",
-    "- `/solomon @<workflow_id> <goal>` — run a specific installed workflow immediately",
+    "- `/solomon debate <topic>` — prepare a multi-perspective Debate Council (`debate` mode)",
+    "- `/solomon loop <task>` — prepare a scored Critic–Refiner loop (`critic_loop` mode)",
+    "- `/solomon explore <goal>` — prepare Explore-Prune divergence, pairwise judge & crossover (`explore_prune` mode)",
+    "- `/solomon router <goal>` — prepare a dynamic specialist router (`auto_router` mode)",
+    "- `/solomon graph <goal>` — prepare parallel DAG branches converging to a synthesis (`graph` mode)",
+    "- `/solomon @<workflow_id> <goal>` — prepare a specific installed workflow for review & run",
     "- `/solomon studio [workflow_id]` — open the Visual Workflow Canvas customizer",
     "- `/solomon teams` / `/solomon view` / `/solomon stop` / `/solomon memory [topic]` / `/solomon forget [topic]`",
     teamLine,

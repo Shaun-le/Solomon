@@ -331,3 +331,104 @@ test("auto language detection matches user prompt language (Vietnamese vs Englis
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("workflow-driven auto-parallelism promotes branching graph edges, auto-infers edge-less graph fan-out, and runs independent auto_router specialists concurrently", () => {
+  const { dir, store, engine } = makeEngine();
+  try {
+    // 1. Saved workflow with parallel graph.edges auto-promotes even when mode was left as "pipeline"
+    const saved = store.saveTeam({
+      id: "parallel-review",
+      name: "Parallel Review",
+      mode: "pipeline",
+      agents: [
+        { id: "sec", name: "Security", role: "Security", prompt: "Audit security." },
+        { id: "perf", name: "Performance", role: "Perf", prompt: "Audit performance." },
+        { id: "lead", name: "Lead", role: "Synthesizer", prompt: "Synthesize findings." },
+      ],
+      graph: {
+        edges: [
+          { from: "__input__", to: "sec" },
+          { from: "__input__", to: "perf" },
+          { from: "sec", to: "lead" },
+          { from: "perf", to: "lead" },
+          { from: "lead", to: "__output__" },
+        ],
+      },
+    });
+    assert.equal(saved.mode, "graph");
+    const r1 = engine.startRun({ goal: "Review codebase", team_id: saved.id });
+    assert.equal(r1.brief.parallel_briefs.length, 2);
+    assert.deepEqual(r1.wave.total_agent_ids.sort(), ["perf", "sec"]);
+    assert.equal(r1.run.agent_states.sec.status, "running");
+    assert.equal(r1.run.agent_states.perf.status, "running");
+
+    // 2. mode: "graph" without explicit graph.edges auto-infers parallel fan-out -> synthesizer
+    const r2 = engine.startRun({
+      goal: "Analyze market and tech",
+      mode: "graph",
+      custom_agents: [
+        { id: "mkt", name: "Market", role: "Market", prompt: "Analyze market." },
+        { id: "tech", name: "Tech", role: "Tech", prompt: "Analyze tech." },
+        { id: "chair", name: "Chair", role: "Chair", prompt: "Combine." },
+      ],
+    });
+    assert.equal(r2.brief.parallel_briefs.length, 2);
+    assert.deepEqual(r2.wave.total_agent_ids.sort(), ["mkt", "tech"]);
+    const r2Mid = engine.completeStep({
+      run_id: r2.run.run_id,
+      agent_id: "mkt",
+      speech: "Market done",
+      output: "Secret market insight",
+    });
+    assert.equal(r2Mid.wave_status, "waiting_siblings");
+    // Sibling tech must NOT see mkt's output in Wave 0!
+    assert.equal(r2Mid.brief.prior_handoffs.length, 0);
+    const r2Next = engine.completeStep({
+      run_id: r2.run.run_id,
+      agent_id: "tech",
+      speech: "Tech done",
+      output: "Tech insight",
+    });
+    assert.equal(r2Next.wave_status, "next_wave_ready");
+    assert.equal(r2Next.brief.agent_id, "chair");
+    assert.equal(r2Next.brief.prior_handoffs.length, 2);
+
+    // 3. auto_router automatically runs multiple independent specialists concurrently, then critic, then lead
+    const r3 = engine.startRun({
+      goal: "Launch mobile banking MVP",
+      mode: "auto_router",
+      custom_agents: ROUTER_AGENTS,
+    });
+    const routed = engine.completeStep({
+      run_id: r3.run.run_id,
+      agent_id: "lead",
+      speech: "Triệu tập 3 chuyên gia + kiểm định",
+      output: "Cần Nghiên cứu, Chiến lược, Kỹ thuật chạy song song rồi Kiểm định.",
+      selected_agents: ["researcher", "strategist", "engineer", "critic"],
+    });
+    assert.equal(routed.wave.is_parallel, true);
+    assert.deepEqual(routed.wave.total_agent_ids.sort(), ["engineer", "researcher", "strategist"]);
+    assert.equal(routed.brief.parallel_briefs.length, 3);
+
+    // Completing researcher does not leak into parallel sibling strategist
+    const r3a = engine.completeStep({
+      run_id: r3.run.run_id,
+      agent_id: "researcher",
+      speech: "Xong nghiên cứu",
+      output: "Research secret 123",
+    });
+    assert.equal(r3a.wave_status, "waiting_siblings");
+    assert.ok(r3a.brief.prior_handoffs.every((h) => !h.output.includes("Research secret 123")));
+
+    engine.completeStep({ run_id: r3.run.run_id, agent_id: "strategist", speech: "Xong chiến lược", output: "Strategy" });
+    const r3Critic = engine.completeStep({ run_id: r3.run.run_id, agent_id: "engineer", speech: "Xong kỹ thuật", output: "Engineering" });
+    assert.equal(r3Critic.wave_status, "next_wave_ready");
+    assert.equal(r3Critic.brief.agent_id, "critic");
+    // Critic receives all 3 parallel specialist outputs
+    assert.ok(r3Critic.brief.prior_handoffs.some((h) => h.agent_id === "researcher"));
+    assert.ok(r3Critic.brief.prior_handoffs.some((h) => h.agent_id === "strategist"));
+    assert.ok(r3Critic.brief.prior_handoffs.some((h) => h.agent_id === "engineer"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

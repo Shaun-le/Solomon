@@ -5,13 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { StageEngine } from "../src/engine.mjs";
+import { resolveExecutionStrategy, StageEngine } from "../src/engine.mjs";
 import { createProtocolHandler, STAGE_MIME, STAGE_URI } from "../src/protocol.mjs";
 import { SolomonStore } from "../src/store.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-test("MCP protocol exposes tools, prompts, manual immediate-run instructions, and valid MCP App HTML", async () => {
+test("MCP protocol exposes tools, prompts, manual preview-first instructions, and valid MCP App HTML", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-proto-"));
   try {
     const store = new SolomonStore({ dataDir: dir });
@@ -26,7 +26,7 @@ test("MCP protocol exposes tools, prompts, manual immediate-run instructions, an
     });
     assert.equal(init.result.serverInfo.name, "solomon");
     assert.match(init.result.instructions, /AUTO-STAGE MODE = MANUAL \(default\)/);
-    assert.match(init.result.instructions, /DIRECT STAGE EXECUTION \(DEFAULT\)/);
+    assert.match(init.result.instructions, /PREVIEW-FIRST WORKFLOW/);
     assert.match(init.result.instructions, /LANGUAGE MATCHING/);
 
     const listed = await proto.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
@@ -118,7 +118,7 @@ test("MCP protocol exposes tools, prompts, manual immediate-run instructions, an
   }
 });
 
-test("stdio server handles end-to-end JSON-RPC session with immediate-run default and opt-in ready preview", async () => {
+test("stdio server handles end-to-end JSON-RPC session with preview-first default and explicit immediate run", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-stdio-"));
   const entry = fs.existsSync(path.join(root, "server", "index.mjs"))
     ? path.join(root, "server", "index.mjs")
@@ -159,7 +159,7 @@ test("stdio server handles end-to-end JSON-RPC session with immediate-run defaul
     const r1 = await sendAndWait({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, 1);
     assert.equal(r1.result.serverInfo.name, "solomon");
 
-    // Explicit auto_start: false opens in `ready` preview state (for /solomon plan)
+    // Default summon_stage (auto_start omitted) opens in `ready` preview state showing workflow overview
     const r2 = await sendAndWait(
       {
         jsonrpc: "2.0",
@@ -169,7 +169,6 @@ test("stdio server handles end-to-end JSON-RPC session with immediate-run defaul
           name: "summon_stage",
           arguments: {
             goal: "Test stdio stage in English",
-            auto_start: false,
             custom_agents: [
               { id: "analyst", name: "Analyst", role: "Analyst", prompt: "Analyze the goal." },
               { id: "critic", name: "Critic", role: "Critic", prompt: "Critique the analysis." },
@@ -251,7 +250,7 @@ test("stdio server handles end-to-end JSON-RPC session with immediate-run defaul
     );
     assert.equal(r3.result.structuredContent.team.id, "my-trio");
 
-    // Default summon_stage (auto_start omitted) starts running immediately with the first turn brief
+    // Explicit auto_start: true (for /solomon now) starts running immediately with the first turn brief
     const r4 = await sendAndWait(
       {
         jsonrpc: "2.0",
@@ -259,7 +258,7 @@ test("stdio server handles end-to-end JSON-RPC session with immediate-run defaul
         method: "tools/call",
         params: {
           name: "summon_stage",
-          arguments: { goal: "Run saved default workflow" },
+          arguments: { goal: "Run saved default workflow", auto_start: true },
         },
       },
       6
@@ -521,6 +520,286 @@ test("start_stage_run and cancel_run support optional run_id and keep running ou
     assert.equal(stopped.result.structuredContent.run.run_id, runId);
     assert.equal(stopped.result.structuredContent.run.status, "cancelled");
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveExecutionStrategy selects parallel subagent conductor for Antigravity, Claude Code, Codex and inline fallback for Claude Desktop", () => {
+  const agy = resolveExecutionStrategy({ host: "antigravity" });
+  assert.equal(agy.mode, "subagent");
+  assert.equal(agy.adapter, "antigravity");
+  assert.equal(agy.subagent_tool, "invoke_subagent");
+
+  const ccByHost = resolveExecutionStrategy({ host: "claude-code" });
+  assert.equal(ccByHost.mode, "subagent");
+  assert.equal(ccByHost.adapter, "claude-code");
+  assert.equal(ccByHost.subagent_tool, "Agent");
+
+  // Claude Code detected via MCP initialize clientInfo even when SOLOMON_HOST is unset
+  const ccByClient = resolveExecutionStrategy({ host: "", clientName: "claude-code" });
+  assert.equal(ccByClient.mode, "subagent");
+  assert.equal(ccByClient.adapter, "claude-code");
+  assert.equal(ccByClient.subagent_tool, "Agent");
+
+  const codex = resolveExecutionStrategy({ host: "codex" });
+  assert.equal(codex.mode, "subagent");
+  assert.equal(codex.adapter, "codex");
+  assert.equal(codex.subagent_tool, "spawn_agent");
+
+  const desktop = resolveExecutionStrategy({ host: "claude", clientName: "claude-ai" });
+  assert.equal(desktop.mode, "inline");
+  assert.equal(desktop.adapter, "claude-desktop");
+  assert.equal(desktop.supports_subagents, false);
+
+  // Explicit user override works regardless of host
+  const forcedInline = resolveExecutionStrategy({ host: "antigravity", settings: { execution_mode: "inline" } });
+  assert.equal(forcedInline.mode, "inline");
+  const forcedSubagent = resolveExecutionStrategy({ host: "claude", settings: { execution_mode: "subagent" } });
+  assert.equal(forcedSubagent.mode, "subagent");
+});
+
+test("Subagent Conductor emits isolated subagent_prompts, prevents duplicate sibling spawns, and isolates parallel verifier retries", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-parallel-conductor-"));
+  try {
+    const store = new SolomonStore({ dataDir: dir, host: "antigravity" });
+    const engine = new StageEngine(store);
+    const proto = createProtocolHandler({ store, engine });
+
+    const init = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-11-25", clientInfo: { name: "antigravity", version: "2.0" } },
+    });
+    assert.match(init.result.instructions, /PARALLEL SUBAGENT CONDUCTOR \(ANTIGRAVITY/);
+    assert.match(init.result.instructions, /invoke_subagent/);
+    assert.match(init.result.instructions, /waiting_siblings/);
+
+    const started = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "summon_stage",
+        arguments: {
+          goal: "Build a parallel JSON API module",
+          mode: "graph",
+          auto_start: true,
+          custom_agents: [
+            { id: "coder", name: "Coder", role: "Engineer", verify_after: ["code_syntax"], prompt: "Write JS helper." },
+            { id: "auditor", name: "Auditor", role: "Security", prompt: "Audit threat model." },
+            { id: "lead", name: "Lead", role: "Chair", prompt: "Combine code and audit." },
+          ],
+          graph: {
+            edges: [
+              { from: "__input__", to: "coder" },
+              { from: "__input__", to: "auditor" },
+              { from: "coder", to: "lead" },
+              { from: "auditor", to: "lead" },
+              { from: "lead", to: "__output__" },
+            ],
+          },
+        },
+      },
+    });
+    const sc0 = started.result.structuredContent;
+    const runId = sc0.run.run_id;
+    assert.equal(sc0.wave_status, "wave_started");
+    assert.equal(sc0.wave.is_parallel, true);
+    assert.deepEqual(sc0.wave.total_agent_ids, ["coder", "auditor"]);
+    assert.equal(sc0.execution_strategy.adapter, "antigravity");
+    assert.equal(sc0.current_brief.parallel_briefs.length, 2);
+    assert.equal(sc0.current_brief.isolation.mode, "parallel_subagents");
+    assert.equal(sc0.current_brief.isolation.required, true);
+    assert.match(started.result.content[0].text, /invoke_subagent/);
+    assert.match(started.result.content[0].text, /BEGIN SUBAGENT_PROMPT \(coder\)/);
+    assert.match(started.result.content[0].text, /BEGIN SUBAGENT_PROMPT \(auditor\)/);
+
+    // Coder fails deterministic code_syntax verifier -> targeted retry ONLY for coder without leaking into auditor
+    const badCode = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "step_complete",
+        arguments: {
+          run_id: runId,
+          agent_id: "coder",
+          speech: "Drafted helper",
+          output: "```js\nfunction broken( {\n```",
+        },
+      },
+    });
+    const scRetry = badCode.result.structuredContent;
+    assert.equal(scRetry.wave_status, "retry_agent");
+    assert.equal(scRetry.retry_agent_id, "coder");
+    assert.equal(scRetry.current_brief.agent_id, "coder");
+    assert.equal(scRetry.current_brief.retry_only, true);
+    assert.equal(scRetry.current_brief.parallel_briefs, undefined);
+    assert.match(badCode.result.content[0].text, /TARGETED RETRY FOR `coder` ONLY/);
+
+    // Auditor completes while coder is retrying -> wave_status is waiting_siblings (no duplicate spawn!)
+    const audDone = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "step_complete",
+        arguments: {
+          run_id: runId,
+          agent_id: "auditor",
+          speech: "Audit complete",
+          output: "Secret audit finding XYZ",
+        },
+      },
+    });
+    const scWait = audDone.result.structuredContent;
+    assert.equal(scWait.wave_status, "waiting_siblings");
+    assert.deepEqual(scWait.wave.completed_agent_ids, ["auditor"]);
+    assert.deepEqual(scWait.wave.remaining_agent_ids, ["coder"]);
+    assert.equal(scWait.current_brief.already_dispatched_siblings, true);
+    assert.match(audDone.result.content[0].text, /WAITING FOR SIBLINGS/);
+    assert.match(audDone.result.content[0].text, /DO NOT spawn duplicate subagents/);
+    // Coder's isolated subagent_prompt must STILL not leak Auditor's sibling output!
+    assert.doesNotMatch(scWait.current_brief.subagent_prompt, /Secret audit finding XYZ/);
+
+    // Coder submits valid JS -> wave 0 completes -> advances cleanly to wave 1 (lead) with BOTH handoffs
+    const coderFixed = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "step_complete",
+        arguments: {
+          run_id: runId,
+          agent_id: "coder",
+          speech: "Fixed syntax",
+          output: "```js\nexport function ok() { return 42; }\n```",
+        },
+      },
+    });
+    const scNext = coderFixed.result.structuredContent;
+    assert.equal(scNext.wave_status, "next_wave_ready");
+    assert.equal(scNext.current_brief.agent_id, "lead");
+    assert.equal(scNext.current_brief.prior_handoffs.length, 2);
+    assert.match(scNext.current_brief.subagent_prompt, /Secret audit finding XYZ/);
+    assert.match(scNext.current_brief.subagent_prompt, /return 42/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("stdio server serializes simultaneous parallel step_complete bursts without losing wave state", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-stdio-burst-"));
+  const entry = fs.existsSync(path.join(root, "server", "index.mjs"))
+    ? path.join(root, "server", "index.mjs")
+    : path.join(root, "src", "index.mjs");
+  let child = null;
+
+  try {
+    child = spawn(process.execPath, [entry], {
+      env: { ...process.env, SOLOMON_HOME: dir, SOLOMON_HOST: "codex" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const responses = new Map();
+    let buffer = "";
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (line) {
+          const parsed = JSON.parse(line);
+          if (parsed.id !== undefined && parsed.id !== null) responses.set(parsed.id, parsed);
+        }
+      }
+    });
+
+    const waitForIds = (ids) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Timeout waiting for ids ${ids.join(",")}`)), 5000);
+        const check = setInterval(() => {
+          if (ids.every((id) => responses.has(id))) {
+            clearInterval(check);
+            clearTimeout(timer);
+            resolve(ids.map((id) => responses.get(id)));
+          }
+        }, 15);
+      });
+
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", clientInfo: { name: "codex-cli", version: "1.0" } },
+      }) + "\n"
+    );
+    const [initResp] = await waitForIds([1]);
+    assert.match(initResp.result.instructions, /PARALLEL SUBAGENT CONDUCTOR \(CODEX/);
+
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "summon_stage",
+          arguments: {
+            goal: "Parallel burst test",
+            mode: "graph",
+            auto_start: true,
+            custom_agents: [
+              { id: "a", name: "Branch A", role: "A", prompt: "Analyze A." },
+              { id: "b", name: "Branch B", role: "B", prompt: "Analyze B." },
+              { id: "c", name: "Synthesizer", role: "Chair", prompt: "Synthesize A and B." },
+            ],
+            graph: {
+              edges: [
+                { from: "__input__", to: "a" },
+                { from: "__input__", to: "b" },
+                { from: "a", to: "c" },
+                { from: "b", to: "c" },
+                { from: "c", to: "__output__" },
+              ],
+            },
+          },
+        },
+      }) + "\n"
+    );
+    const [startResp] = await waitForIds([2]);
+    const runId = startResp.result.structuredContent.run.run_id;
+
+    // Fire BOTH parallel step_complete requests back-to-back in a single write burst!
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "step_complete", arguments: { run_id: runId, agent_id: "b", speech: "Done B", output: "Output B" } },
+      }) +
+        "\n" +
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "step_complete", arguments: { run_id: runId, agent_id: "a", speech: "Done A", output: "Output A" } },
+        }) +
+        "\n"
+    );
+    const [rB, rA] = await waitForIds([3, 4]);
+    assert.equal(rB.result.structuredContent.wave_status, "waiting_siblings");
+    assert.equal(rA.result.structuredContent.wave_status, "next_wave_ready");
+    assert.equal(rA.result.structuredContent.current_brief.agent_id, "c");
+    assert.equal(rA.result.structuredContent.current_brief.prior_handoffs.length, 2);
+  } finally {
+    if (child && !child.killed) {
+      child.stdin.end();
+      child.kill("SIGTERM");
+      await new Promise((resolve) => child.once("exit", resolve));
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
