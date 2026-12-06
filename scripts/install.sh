@@ -113,8 +113,10 @@ for item in "${INSTALLED[@]}"; do
   echo "- Installed for: $item"
 done
 echo "- Auto-sync enabled: restarting your host pulls new commits from GitHub automatically."
-echo "- Personal data & memory stay strictly private & local in: ~/.solomon/"
+echo "- Personal data & memory stay strictly private, local, and isolated per host:"
+echo "    Claude: ~/.solomon/claude/ | Antigravity: ~/.solomon/antigravity/ | Codex: ~/.solomon/codex/"
+echo "- Default activation: manual only via /solomon or @solomon (or \$solomon in Codex)."
 echo "- MCPB bundle also built at: $INSTALL_DIR/dist/solomon.mcpb"
 if [ "$DO_CODEX" -eq 1 ]; then
-  echo "- Codex CLI live web stage: run 'node $INSTALL_DIR/server/index.mjs stage' (or 'npx solomon stage')."
+  echo "- Codex CLI live web stage: run 'node $INSTALL_DIR/server/index.mjs stage --host codex' (or 'npx solomon stage --host codex')."
 fi

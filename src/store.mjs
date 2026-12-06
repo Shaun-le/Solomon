@@ -12,20 +12,46 @@ import {
 const MAX_SAVED_RUNS = 30;
 
 /**
- * Local JSON store rooted at ~/.solomon (or SOLOMON_HOME env / custom dataDir).
+ * Resolve the local Solomon data directory.
+ * Precedence: explicit `dataDir` -> `SOLOMON_HOME` -> `~/.solomon/<SOLOMON_HOST>` -> `~/.solomon`.
+ * Giving each host (antigravity, claude, codex) its own `SOLOMON_HOST` keeps
+ * workflows, settings, runs, and memory strictly independent across hosts.
+ */
+export function resolveSolomonDataDir({
+  dataDir,
+  host,
+  env = process.env,
+  homeDir = os.homedir(),
+} = {}) {
+  if (dataDir) return dataDir;
+  const envHome = cleanEnvValue(env.SOLOMON_HOME);
+  if (envHome) return envHome;
+  const rawHost = cleanEnvValue(host) || cleanEnvValue(env.SOLOMON_HOST);
+  const safeHost = rawHost ? slugify(rawHost, "") : "";
+  if (safeHost) {
+    return path.join(homeDir, ".solomon", safeHost);
+  }
+  return path.join(homeDir, ".solomon");
+}
+
+/**
+ * Local JSON store rooted at ~/.solomon/<host> (or SOLOMON_HOME env / custom dataDir).
  * Persists user-created workflows/teams, settings, and recent run snapshots.
  * Ships with zero pre-installed workflows so users create their own via chat or Canvas.
  */
 export class SolomonStore {
   /**
-   * @param {{ dataDir?: string, env?: Record<string, string | undefined> }} [opts]
+   * @param {{ dataDir?: string, host?: string, env?: Record<string, string | undefined> }} [opts]
    */
   constructor(opts = {}) {
     this.env = opts.env || process.env;
-    this.dataDir =
-      opts.dataDir ||
-      cleanEnvValue(this.env.SOLOMON_HOME) ||
-      path.join(os.homedir(), ".solomon");
+    const rawHost = cleanEnvValue(opts.host) || cleanEnvValue(this.env.SOLOMON_HOST);
+    this.host = rawHost ? slugify(rawHost, "") : "";
+    this.dataDir = resolveSolomonDataDir({
+      dataDir: opts.dataDir,
+      host: opts.host,
+      env: this.env,
+    });
     this.teamsDir = path.join(this.dataDir, "teams");
     this.runsDir = path.join(this.dataDir, "runs");
     this.settingsFile = path.join(this.dataDir, "settings.json");

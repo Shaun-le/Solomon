@@ -58,8 +58,12 @@ test("installAntigravityPlugin writes a compliant Antigravity plugin bundle and 
     assert.ok(fs.existsSync(path.join(pluginDir, "assets", "icon.png")));
     assert.ok(fs.existsSync(path.join(pluginDir, "README.md")));
 
-    // Default language is English ("en")
+    // Default host isolation, manual activation, and English UI fallback
+    assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_HOST, "antigravity");
+    assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_AUTO_MODE, "manual");
     assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_LANGUAGE, "en");
+    assert.match(rulesText, /@solomon/);
+    assert.match(rulesText, /Preview before running/);
 
     // User customizes language -> re-install preserves SOLOMON_LANGUAGE
     mcpConfig.mcpServers.stage.env.SOLOMON_LANGUAGE = "vi";
@@ -141,6 +145,8 @@ test("installCodex registers config.toml with backup and installs $solomon skill
     const toml = fs.readFileSync(configPath, "utf8");
     assert.match(toml, /model = "gpt-5\.4"/);
     assert.match(toml, /\[mcp_servers\.solomon\]/);
+    assert.match(toml, /SOLOMON_HOST = "codex"/);
+    assert.match(toml, /SOLOMON_AUTO_MODE = "manual"/);
     assert.match(toml, /SOLOMON_LANGUAGE = "en"/);
     assert.match(toml, /scripts\/launcher\.mjs/);
     assert.ok(fs.existsSync(path.join(skillDir, "SKILL.md")));
@@ -160,4 +166,10 @@ test("Codex plugin manifest (.codex-plugin/plugin.json and .mcp.json) is valid",
   assert.ok(fs.existsSync(path.join(root, manifest.skills, "solomon", "SKILL.md")));
   assert.ok(mcp.mcpServers.solomon);
   assert.equal(mcp.mcpServers.solomon.command, "npx");
+  assert.equal(mcp.mcpServers.solomon.env.SOLOMON_HOST, "codex");
+  assert.equal(mcp.mcpServers.solomon.env.SOLOMON_AUTO_MODE, "manual");
+
+  const mcpb = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+  assert.equal(mcpb.server.mcp_config.env.SOLOMON_HOST, "claude");
+  assert.equal(mcpb.user_config.auto_mode.default, "manual");
 });

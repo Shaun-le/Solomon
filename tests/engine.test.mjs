@@ -294,3 +294,40 @@ test("graph mode executes parallel waves simultaneously before advancing to synt
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("auto language detection matches user prompt language (Vietnamese vs English) and exposes parallel_briefs", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const enRun = engine.startRun({
+      goal: "Compare PostgreSQL vs SQLite for a local-first desktop app",
+      mode: "debate",
+      custom_agents: [
+        { id: "pro", name: "Postgres Advocate", role: "Pro", prompt: "Defend Postgres." },
+        { id: "con", name: "SQLite Advocate", role: "Con", prompt: "Defend SQLite." },
+        { id: "chair", name: "Chair", role: "Chair", is_synthesizer: true, prompt: "Synthesize tradeoffs." },
+      ],
+    });
+    assert.equal(enRun.run.language, "en");
+    assert.equal(enRun.run.agent_states.pro.status, "running");
+    assert.equal(enRun.run.agent_states.con.status, "running");
+    assert.equal(enRun.run.agent_states.pro.speech, "Drafting stance");
+    assert.match(enRun.brief.instructions, /LANGUAGE: Use English/);
+    assert.equal(enRun.brief.parallel_briefs.length, 2);
+    assert.deepEqual(enRun.brief.parallel_briefs.map((b) => b.agent_id).sort(), ["con", "pro"]);
+
+    const waves = engine.describeExecutionWaves(enRun.run);
+    assert.equal(waves[0].parallel, true);
+    assert.equal(waves[1].parallel, false);
+
+    const viRun = engine.startRun({
+      goal: "So sánh PostgreSQL và SQLite cho ứng dụng desktop cục bộ",
+      mode: "pipeline",
+      custom_agents: TRIO_AGENTS,
+    });
+    assert.equal(viRun.run.language, "vi");
+    assert.equal(viRun.run.agent_states.analyst.speech, "Đang suy nghĩ");
+    assert.match(viRun.brief.instructions, /NGÔN NGỮ: Luôn suy luận/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

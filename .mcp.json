@@ -4,7 +4,8 @@
       "command": "npx",
       "args": ["-y", "github:Shaun-le/Solomon"],
       "env": {
-        "SOLOMON_AUTO_MODE": "smart",
+        "SOLOMON_HOST": "codex",
+        "SOLOMON_AUTO_MODE": "manual",
         "SOLOMON_LANGUAGE": "en"
       }
     }

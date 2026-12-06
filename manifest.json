@@ -18,6 +18,7 @@
         "${__dirname}/server/index.mjs"
       ],
       "env": {
+        "SOLOMON_HOST": "claude",
         "SOLOMON_AUTO_MODE": "${user_config.auto_mode}",
         "SOLOMON_LANGUAGE": "${user_config.language}",
         "SOLOMON_DEFAULT_TEAM": "${user_config.default_team}"
@@ -28,8 +29,8 @@
     "auto_mode": {
       "type": "string",
       "title": "Auto-Stage Mode",
-      "description": "How Solomon triggers during chat: 'smart' (default — auto for complex questions), 'always' (almost every question), or 'manual' (only when requested).",
-      "default": "smart",
+      "description": "How Solomon triggers during chat: 'manual' (default — only via /solomon or @solomon), 'smart' (auto for complex questions), or 'always' (almost every question).",
+      "default": "manual",
       "required": false
     },
     "language": {

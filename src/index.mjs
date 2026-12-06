@@ -8,7 +8,7 @@
 import readline from "node:readline";
 import { StageEngine } from "./engine.mjs";
 import { createProtocolHandler } from "./protocol.mjs";
-import { SolomonStore } from "./store.mjs";
+import { resolveSolomonDataDir, SolomonStore } from "./store.mjs";
 
 const cliArgs = process.argv.slice(2);
 const firstArg = cliArgs[0] || "";
@@ -16,15 +16,20 @@ const firstArg = cliArgs[0] || "";
 if (firstArg === "stage" || firstArg === "web" || firstArg === "--stage" || firstArg === "--web") {
   const { startWebStage } = await import("./web.mjs");
   const portFlagIdx = cliArgs.findIndex((a) => a === "--port" || a === "-p");
+  const hostFlagIdx = cliArgs.findIndex((a) => a === "--host" || a === "-H");
+  const dirFlagIdx = cliArgs.findIndex((a) => a === "--data-dir");
   const rawPort =
     portFlagIdx >= 0 && cliArgs[portFlagIdx + 1]
       ? cliArgs[portFlagIdx + 1]
       : process.env.SOLOMON_WEB_PORT || "4747";
   const parsedPort = Number.parseInt(rawPort, 10);
   const port = Number.isFinite(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 4747;
+  const host = hostFlagIdx >= 0 && cliArgs[hostFlagIdx + 1] ? cliArgs[hostFlagIdx + 1] : undefined;
+  const explicitDir = dirFlagIdx >= 0 && cliArgs[dirFlagIdx + 1] ? cliArgs[dirFlagIdx + 1] : undefined;
+  const dataDir = resolveSolomonDataDir({ dataDir: explicitDir, host });
   const openBrowser = !cliArgs.includes("--no-open");
 
-  const instance = await startWebStage({ port, openBrowser });
+  const instance = await startWebStage({ port, openBrowser, dataDir });
   const shutdown = async () => {
     await instance.close();
     process.exit(0);
@@ -38,7 +43,7 @@ if (firstArg === "stage" || firstArg === "web" || firstArg === "--stage" || firs
       "",
       "Usage:",
       "  solomon                         Start MCP stdio server (for Claude, Antigravity, Codex)",
-      "  solomon stage [--port 4747] [--no-open]",
+      "  solomon stage [--host codex|claude|antigravity] [--port 4747] [--no-open]",
       "                                  Start Local Web Stage companion UI (for Codex CLI / Claude Code)",
       "",
     ].join("\n")

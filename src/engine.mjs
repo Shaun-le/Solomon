@@ -12,7 +12,7 @@ import {
   recordClaims,
   validateProducerResolution,
 } from "./quality.mjs";
-import { normalizeTeam, OUTFIT_SETS, slugify } from "./types.mjs";
+import { detectLanguage, LANGUAGES, normalizeTeam, OUTFIT_SETS, slugify } from "./types.mjs";
 import { normalizeVerifiers, runVerifiers } from "./verifier.mjs";
 
 const MAX_FEED = 60;
@@ -114,8 +114,8 @@ export class StageEngine {
 
   /**
    * Create a new multi-agent stage session.
-   * When auto_start is true (default), immediately activates the first wave/turn.
-   * When auto_start is false, prepares the stage in "ready" state waiting for the user to click Run.
+   * When auto_start is true, immediately activates the first wave/turn.
+   * When auto_start is false, prepares the stage in "ready" state waiting for the user to review/edit and click Run.
    */
   startRun({
     goal,
@@ -124,6 +124,7 @@ export class StageEngine {
     mode,
     title,
     context,
+    language,
     stage_theme,
     outfit,
     graph,
@@ -142,16 +143,19 @@ export class StageEngine {
     }
 
     const settings = this.store.getSettings();
+    const runLang = LANGUAGES.includes(language)
+      ? language
+      : detectLanguage(`${cleanGoal} ${context || ""}`, settings.language);
     let team;
 
     if (Array.isArray(custom_agents) && custom_agents.length >= 2) {
       team = normalizeTeam(
         {
           id: "ad-hoc",
-          name: title || (settings.language === "vi" ? "Đội tuỳ biến nhanh" : "Ad-Hoc Squad"),
+          name: title || (runLang === "vi" ? "Đội tuỳ biến nhanh" : "Ad-Hoc Squad"),
           icon: "",
           description:
-            settings.language === "vi"
+            runLang === "vi"
               ? "Đội hình tạo tức thời cho phiên này."
               : "On-the-fly squad composed for this session.",
           mode: mode || (graph?.edges?.length ? "graph" : "pipeline"),
@@ -250,6 +254,7 @@ export class StageEngine {
       title: String(title || cleanGoal).slice(0, 120),
       goal: cleanGoal,
       context: String(context || "").trim().slice(0, 6000),
+      language: runLang,
       scope: runScope,
       cwd: cwd ? String(cwd) : null,
       preflight_enabled: preflightEnabled,
@@ -295,8 +300,12 @@ export class StageEngine {
       kind: "start",
       text:
         auto_start === false
-          ? `Sẵn sàng: ${team.name} (${team.agents.length} agent)`
-          : `Khởi chạy ${team.name} (${team.agents.length} agent)`,
+          ? runLang === "vi"
+            ? `Sẵn sàng: ${team.name} (${team.agents.length} agent)`
+            : `Ready: ${team.name} (${team.agents.length} agents)`
+          : runLang === "vi"
+            ? `Khởi chạy ${team.name} (${team.agents.length} agent)`
+            : `Started ${team.name} (${team.agents.length} agents)`,
     });
 
     if (auto_start !== false) {
@@ -326,15 +335,21 @@ export class StageEngine {
     return states;
   }
 
+  runLanguage(run) {
+    if (run && LANGUAGES.includes(run.language)) return run.language;
+    return detectLanguage(`${run?.goal || ""} ${run?.context || ""}`, this.store.getSettings().language);
+  }
+
   /**
    * Start a prepared ("ready") run, or re-run a completed/cancelled run from scratch.
    */
   startPreparedRun(runId) {
     const run = this.getRun(runId);
-    if (!run) throw new Error(`Không tìm thấy phiên "${runId}".`);
+    if (!run) throw new Error(`Run "${runId}" not found.`);
     if (run.status === "running") {
       return { run, brief: this.buildCurrentBrief(run) };
     }
+    const vi = this.runLanguage(run) === "vi";
     const now = new Date().toISOString();
     run.status = "running";
     run.cursor = 0;
@@ -367,7 +382,7 @@ export class StageEngine {
     run.queue = this.buildInitialQueue(run.team, { preflight: Boolean(run.preflight_enabled) });
     this.pushFeed(run, {
       kind: "start",
-      text: `Bắt đầu chạy ${run.team.name}`,
+      text: vi ? `Bắt đầu chạy ${run.team.name}` : `Started ${run.team.name}`,
     });
     this.activateCurrentTurn(run, null);
     this.persist(run);
@@ -379,7 +394,8 @@ export class StageEngine {
    */
   cancelRun(runId) {
     const run = this.getRun(runId);
-    if (!run) throw new Error(`Không tìm thấy phiên "${runId}".`);
+    if (!run) throw new Error(`Run "${runId}" not found.`);
+    const vi = this.runLanguage(run) === "vi";
     const now = new Date().toISOString();
     run.status = "cancelled";
     run.handoff = null;
@@ -391,7 +407,7 @@ export class StageEngine {
         st.updated_at = now;
       }
     }
-    this.pushFeed(run, { kind: "stop", text: "Đã dừng phiên" });
+    this.pushFeed(run, { kind: "stop", text: vi ? "Đã dừng phiên" : "Run stopped" });
     this.persist(run);
     return run;
   }
@@ -496,12 +512,13 @@ export class StageEngine {
       const q = [];
       let w = 0;
       for (let r = 1; r <= rounds; r += 1) {
+        const wave = w++;
         for (const p of panelists) {
           q.push({
             agent_id: p.id,
             phase: r === 1 ? "opening" : "rebuttal",
             round: r,
-            wave: w++,
+            wave,
             done: false,
           });
         }
@@ -597,12 +614,14 @@ export class StageEngine {
       return;
     }
     const now = new Date().toISOString();
+    const lang = this.runLanguage(run);
+    const vi = lang === "vi";
     for (const { turn } of activeWave) {
       const st = run.agent_states[turn.agent_id];
       if (!st) continue;
       st.status = "running";
       st.round = turn.round;
-      st.speech = this.defaultThinkingLabel(turn.phase);
+      st.speech = this.defaultThinkingLabel(turn.phase, lang);
       st.updated_at = now;
     }
 
@@ -620,38 +639,41 @@ export class StageEngine {
         kind: "handoff",
         agent_id: firstTurn.agent_id,
         agent_name: agent?.name,
-        text: `Chuyển bước: ${fromAgent?.name || fromAgentId} -> ${agent?.name || firstTurn.agent_id}`,
+        text: vi
+          ? `Chuyển bước: ${fromAgent?.name || fromAgentId} -> ${agent?.name || firstTurn.agent_id}`
+          : `Handoff: ${fromAgent?.name || fromAgentId} -> ${agent?.name || firstTurn.agent_id}`,
       });
     } else {
       run.handoff = null;
     }
   }
 
-  defaultThinkingLabel(phase) {
+  defaultThinkingLabel(phase, lang = "en") {
+    const vi = lang === "vi";
     switch (phase) {
       case "preflight":
-        return "Đang rà soát đề bài";
+        return vi ? "Đang rà soát đề bài" : "Reviewing brief";
       case "route":
-        return "Đang điều phối";
+        return vi ? "Đang điều phối" : "Routing squad";
       case "opening":
-        return "Đang lập luận";
+        return vi ? "Đang lập luận" : "Drafting stance";
       case "rebuttal":
-        return "Đang phản biện";
+        return vi ? "Đang phản biện" : "Rebutting";
       case "explore":
-        return "Đang khám phá nhánh";
+        return vi ? "Đang khám phá nhánh" : "Exploring branch";
       case "pairwise_judge":
-        return "Đang so sánh cặp";
+        return vi ? "Đang so sánh cặp" : "Judging pairs";
       case "crossover":
-        return "Đang lai ghép tối ưu";
+        return vi ? "Đang lai ghép tối ưu" : "Synthesizing best";
       case "synthesis":
       case "synthesize":
-        return "Đang tổng hợp";
+        return vi ? "Đang tổng hợp" : "Synthesizing";
       case "critique":
-        return "Đang chấm điểm";
+        return vi ? "Đang chấm điểm" : "Scoring draft";
       case "produce":
-        return "Đang soạn thảo";
+        return vi ? "Đang soạn thảo" : "Drafting";
       default:
-        return "Đang suy nghĩ";
+        return vi ? "Đang suy nghĩ" : "Thinking";
     }
   }
 
@@ -763,10 +785,16 @@ export class StageEngine {
     const { turn, index: turnIndex } = matched;
     const agent = run.team.agents.find((a) => a.id === turn.agent_id);
     const st = run.agent_states[turn.agent_id];
-    const cleanSpeech = String(speech || "").trim().slice(0, 120) || "Đã hoàn tất";
+    const vi = this.runLanguage(run) === "vi";
+    const cleanSpeech =
+      String(speech || "").trim().slice(0, 120) || (vi ? "Đã hoàn tất" : "Done");
     const cleanOutput = String(output || "").trim();
     if (!cleanOutput) {
-      throw new Error("Cần truyền `output` (kết quả thực tế của agent này).");
+      throw new Error(
+        vi
+          ? "Cần truyền `output` (kết quả thực tế của agent này)."
+          : "`output` (the agent's substantive contribution) is required."
+      );
     }
 
     const quality = this.ensureQualityState(run);
@@ -840,15 +868,19 @@ export class StageEngine {
       if (!verRes.passed && priorRetries < (verRes.max_retries ?? 2)) {
         run.verifier_retries[retryKey] = priorRetries + 1;
         const failLines = verRes.failures.map((f) => `- [${f.kind}] ${f.message}`).join("\n");
-        run.revision_feedback = `KIỂM CHỨNG TẤT ĐỊNH THẤT BẠI (lần ${priorRetries + 1}/${verRes.max_retries}): Hãy sửa chính xác các lỗi sau rồi gọi lại \`step_complete\`:\n${failLines}`;
+        run.revision_feedback = vi
+          ? `KIỂM CHỨNG TẤT ĐỊNH THẤT BẠI (lần ${priorRetries + 1}/${verRes.max_retries}): Hãy sửa chính xác các lỗi sau rồi gọi lại \`step_complete\`:\n${failLines}`
+          : `DETERMINISTIC VERIFICATION FAILED (attempt ${priorRetries + 1}/${verRes.max_retries}): Fix these exact errors and re-submit \`step_complete\`:\n${failLines}`;
         st.status = "running";
-        st.speech = "Đang sửa lỗi kiểm chứng";
+        st.speech = vi ? "Đang sửa lỗi kiểm chứng" : "Fixing verifier errors";
         st.updated_at = new Date().toISOString();
         this.pushFeed(run, {
           kind: "verify_fail",
           agent_id: agent.id,
           agent_name: agent.name,
-          text: `Kiểm chứng thất bại (${verRes.failures.length} lỗi) — đang tự sửa`,
+          text: vi
+            ? `Kiểm chứng thất bại (${verRes.failures.length} lỗi) — đang tự sửa`
+            : `Verification failed (${verRes.failures.length} issues) — auto-retrying`,
         });
         this.persist(run);
         return {
@@ -975,7 +1007,9 @@ export class StageEngine {
           kind: "approval",
           agent_id: agent.id,
           agent_name: agent.name,
-          text: `Cần làm rõ ${qs.length} câu hỏi trước khi chạy cả đội`,
+          text: vi
+            ? `Cần làm rõ ${qs.length} câu hỏi trước khi chạy cả đội`
+            : `Needs ${qs.length} clarifications before running the squad`,
         });
         this.persist(run);
         return {
@@ -1013,7 +1047,9 @@ export class StageEngine {
         kind: "approval",
         agent_id: agent.id,
         agent_name: agent.name,
-        text: `Đang chờ bạn duyệt kết quả của ${agent.name}`,
+        text: vi
+          ? `Đang chờ bạn duyệt kết quả của ${agent.name}`
+          : `Waiting for approval after ${agent.name}`,
       });
       this.persist(run);
       return {
@@ -1040,11 +1076,12 @@ export class StageEngine {
       chosen = specialists.slice(0, Math.min(2, specialists.length)).map((s) => s.id);
     }
     run.selected_specialists = chosen;
+    const vi = this.runLanguage(run) === "vi";
     const chosenSet = new Set(chosen);
     for (const spec of specialists) {
       if (!chosenSet.has(spec.id)) {
         run.agent_states[spec.id].status = "skipped";
-        run.agent_states[spec.id].speech = "Không cần triệu tập";
+        run.agent_states[spec.id].speech = vi ? "Không cần triệu tập" : "Not needed";
       }
     }
     let nextWave = run.queue.length;
@@ -1159,12 +1196,17 @@ export class StageEngine {
         run.team.mode === "critic_loop" && run.loop.best_output
           ? run.loop.best_output
           : lastOutput;
+      const vi = this.runLanguage(run) === "vi";
       this.pushFeed(run, {
         kind: "done",
         text:
           run.team.mode === "critic_loop" && run.loop.best_score !== null
-            ? `Hoàn tất sau ${run.loop.history.length} vòng — bản tốt nhất: ${run.loop.best_score}/10 (vòng #${run.loop.best_round})`
-            : `Đội ${run.team.name} đã hoàn tất`,
+            ? vi
+              ? `Hoàn tất sau ${run.loop.history.length} vòng — bản tốt nhất: ${run.loop.best_score}/10 (vòng #${run.loop.best_round})`
+              : `Completed after ${run.loop.history.length} rounds — best draft: ${run.loop.best_score}/10 (round #${run.loop.best_round})`
+            : vi
+              ? `Đội ${run.team.name} đã hoàn tất`
+              : `${run.team.name} completed`,
       });
       if (
         !run.memory_recorded &&
@@ -1216,16 +1258,19 @@ export class StageEngine {
       }
     }
 
+    const vi = this.runLanguage(run) === "vi";
     if (cleanDecision === "reject" || cleanDecision === "cancel") {
       st.status = "failed";
-      st.speech = cleanFeedback || "Đã dừng";
+      st.speech = cleanFeedback || (vi ? "Đã dừng" : "Stopped");
       run.status = "cancelled";
       run.pending_approval = null;
       this.pushFeed(run, {
         kind: "approval",
         agent_id: pending.agent_id,
         agent_name: pending.agent_name,
-        text: `Đã dừng tại bước ${pending.agent_name}${cleanFeedback ? `: ${cleanFeedback}` : ""}`,
+        text: vi
+          ? `Đã dừng tại bước ${pending.agent_name}${cleanFeedback ? `: ${cleanFeedback}` : ""}`
+          : `Stopped at ${pending.agent_name}${cleanFeedback ? `: ${cleanFeedback}` : ""}`,
       });
       this.persist(run);
       return { run, brief: null };
@@ -1233,15 +1278,18 @@ export class StageEngine {
 
     if (cleanDecision === "revise") {
       st.status = "running";
-      st.speech = "Đang chỉnh sửa";
+      st.speech = vi ? "Đang chỉnh sửa" : "Revising";
       run.status = "running";
       run.pending_approval = null;
-      run.revision_feedback = cleanFeedback || "Hãy chỉnh sửa lại cho chặt chẽ hơn.";
+      run.revision_feedback =
+        cleanFeedback || (vi ? "Hãy chỉnh sửa lại cho chặt chẽ hơn." : "Please revise and tighten this step.");
       this.pushFeed(run, {
         kind: "approval",
         agent_id: pending.agent_id,
         agent_name: pending.agent_name,
-        text: `Yêu cầu ${pending.agent_name} sửa lại: ${run.revision_feedback}`,
+        text: vi
+          ? `Yêu cầu ${pending.agent_name} sửa lại: ${run.revision_feedback}`
+          : `Requested revision from ${pending.agent_name}: ${run.revision_feedback}`,
       });
       this.persist(run);
       return { run, brief: this.buildCurrentBrief(run) };
@@ -1258,17 +1306,25 @@ export class StageEngine {
       kind: "approval",
       agent_id: pending.agent_id,
       agent_name: pending.agent_name,
-      text: `Đã duyệt bước ${pending.agent_name}${cleanFeedback ? ` (${cleanFeedback})` : ""}`,
+      text: vi
+        ? `Đã duyệt bước ${pending.agent_name}${cleanFeedback ? ` (${cleanFeedback})` : ""}`
+        : `Approved ${pending.agent_name}${cleanFeedback ? ` (${cleanFeedback})` : ""}`,
     });
     if (cleanFeedback) {
       if (pending.kind === "clarification") {
-        const addition = `Làm rõ từ người dùng:\n${cleanFeedback}`;
+        const addition = vi
+          ? `Làm rõ từ người dùng:\n${cleanFeedback}`
+          : `User clarification:\n${cleanFeedback}`;
         run.context = run.context ? `${run.context}\n\n${addition}`.slice(0, 6000) : addition.slice(0, 6000);
       } else {
-        run.revision_feedback = `Ghi chú bổ sung từ người dùng sau khi duyệt: ${cleanFeedback}`;
+        run.revision_feedback = vi
+          ? `Ghi chú bổ sung từ người dùng sau khi duyệt: ${cleanFeedback}`
+          : `Additional note from user after approval: ${cleanFeedback}`;
       }
     } else if (pending.kind === "clarification" && Array.isArray(pending.default_assumptions) && pending.default_assumptions.length) {
-      const addition = `Giả định mặc định đã chốt:\n${pending.default_assumptions.map((d) => `- ${d}`).join("\n")}`;
+      const addition = vi
+        ? `Giả định mặc định đã chốt:\n${pending.default_assumptions.map((d) => `- ${d}`).join("\n")}`
+        : `Confirmed default assumptions:\n${pending.default_assumptions.map((d) => `- ${d}`).join("\n")}`;
       run.context = run.context ? `${run.context}\n\n${addition}`.slice(0, 6000) : addition.slice(0, 6000);
     }
     return this.advanceRun(run, pending.agent_id, st.output);
@@ -1373,26 +1429,65 @@ export class StageEngine {
     return /critic|review|judge|skeptic|audit|qa|phan bien|hoai nghi|giam khao|kiem dinh|bao mat/.test(hay);
   }
 
-  buildCurrentBrief(run) {
-    if (run.status !== "running") return null;
-    const activeWave = this.getActiveWaveTurns(run);
-    if (!activeWave.length) return null;
-    const { turn } = activeWave[0];
+  describeExecutionWaves(run) {
+    if (!run || !Array.isArray(run.queue)) return [];
+    const byWave = new Map();
+    const order = [];
+    for (const item of run.queue) {
+      const w = item.wave ?? 0;
+      if (!byWave.has(w)) {
+        byWave.set(w, []);
+        order.push(w);
+      }
+      const ag = run.team?.agents?.find((a) => a.id === item.agent_id);
+      byWave.get(w).push({
+        agent_id: item.agent_id,
+        agent_name: ag?.name || item.agent_id,
+        role: ag?.role || "",
+        phase: item.phase,
+        round: item.round,
+        done: Boolean(item.done),
+      });
+    }
+    return order.map((waveKey, idx) => {
+      const steps = byWave.get(waveKey);
+      return {
+        wave: idx + 1,
+        parallel: steps.length > 1,
+        steps,
+      };
+    });
+  }
+
+  buildBriefForTurn(run, turn, activeWave) {
     const agent = run.team.agents.find((a) => a.id === turn.agent_id);
     if (!agent) return null;
 
+    const lang = this.runLanguage(run);
+    const vi = lang === "vi";
     const quality = this.ensureQualityState(run);
     const extras = [];
+
+    extras.push(
+      vi
+        ? "NGÔN NGỮ: Luôn suy luận, đặt nhãn trạng thái `speech` (2–5 từ) và viết toàn bộ `output` bằng Tiếng Việt để khớp với ngôn ngữ câu hỏi của người dùng."
+        : "LANGUAGE: Use English for all reasoning, short `speech` activity labels (2–5 words), and substantive `output` to match the language of the user's question."
+    );
+
     if (activeWave.length > 1) {
       const peers = activeWave.map((w) => w.turn.agent_id).join(", ");
       extras.push(
-        `NHÁNH SONG SONG ĐỘC LẬP (${activeWave.length} agent đang chạy cùng lúc: ${peers}): Hãy hoàn thành từng agent độc lập bằng \`step_complete\`, không sao chép góc nhìn của nhánh song song khác.`
+        vi
+          ? `NHÁNH SONG SONG ĐỘC LẬP (${activeWave.length} agent đang chạy cùng lúc: ${peers}): Hãy hoàn thành từng agent độc lập bằng \`step_complete\`, không sao chép góc nhìn của nhánh song song khác. Nếu host hỗ trợ subagent song song hoặc gọi tool song song, có thể chạy đồng thời các nhánh trong \`parallel_briefs\`.`
+          : `INDEPENDENT PARALLEL WAVE (${activeWave.length} agents active simultaneously: ${peers}): Execute each agent independently without copying sibling branches and submit \`step_complete\` for each \`agent_id\`. If your host supports parallel subagents or parallel tool calls, you may run all items in \`parallel_briefs\` concurrently.`
       );
     }
 
     if (turn.phase === "preflight") {
       extras.push(
-        "GIAI ĐOẠN PRE-FLIGHT (Rà soát độ mơ hồ): Đánh giá xem đề bài có thiếu 1–3 dữ kiện sống còn làm thay đổi >50% hướng giải quyết không. Truyền `ambiguity` ('low' | 'medium' | 'high'). Nếu 'high', truyền kèm `clarifying_questions` (tối đa 3 câu sắc bén nhất) và `default_assumptions` (giả định hợp lý nếu người dùng muốn chạy ngay)."
+        vi
+          ? "GIAI ĐOẠN PRE-FLIGHT (Rà soát độ mơ hồ): Đánh giá xem đề bài có thiếu 1–3 dữ kiện sống còn làm thay đổi >50% hướng giải quyết không. Truyền `ambiguity` ('low' | 'medium' | 'high'). Nếu 'high', truyền kèm `clarifying_questions` (tối đa 3 câu sắc bén nhất) và `default_assumptions` (giả định hợp lý nếu người dùng muốn chạy ngay)."
+          : "PRE-FLIGHT PHASE (Ambiguity Check): Assess whether the goal is missing 1–3 critical constraints that would change >50% of the solution. Pass `ambiguity` ('low' | 'medium' | 'high'). If 'high', also pass `clarifying_questions` (up to 3 sharp questions) and `default_assumptions`."
       );
     } else if (turn.phase === "route") {
       const roster = run.team.agents
@@ -1400,79 +1495,130 @@ export class StageEngine {
         .map((s) => `- \`${s.id}\` (${s.name} — ${s.role}): ${s.prompt}`)
         .join("\n");
       extras.push(
-        `NHIỆM VỤ ĐIỀU PHỐI: Chọn 2–3 chuyên gia phù hợp nhất từ danh sách bên dưới và truyền mảng ID vào tham số \`selected_agents\` khi gọi \`step_complete\`.\nDanh sách chuyên gia:\n${roster}`
+        vi
+          ? `NHIỆM VỤ ĐIỀU PHỐI: Chọn 2–3 chuyên gia phù hợp nhất từ danh sách bên dưới và truyền mảng ID vào tham số \`selected_agents\` khi gọi \`step_complete\`.\nDanh sách chuyên gia:\n${roster}`
+          : `ROUTING TASK: Choose the 2–3 most relevant specialists below and pass their IDs in \`selected_agents\` when calling \`step_complete\`.\nAvailable specialists:\n${roster}`
       );
     } else if (turn.phase === "opening") {
       extras.push(
-        "GIAI ĐOẠN TRANH BIỆN MÙ (Blind Opening): Tư duy hoàn toàn độc lập theo lập trường của vai trò này — giả sử chưa có ai trả lời trước bạn. Khuyến khích nộp kèm 2–5 tuyên bố/giả định cốt lõi trong `claims` (`basis`: verified|inferred|assumption, `risk_if_false`: high|medium|low)."
+        vi
+          ? "GIAI ĐOẠN TRANH BIỆN MÙ (Blind Opening): Tư duy hoàn toàn độc lập theo lập trường của vai trò này — giả sử chưa có ai trả lời trước bạn. Khuyến khích nộp kèm 2–5 tuyên bố/giả định cốt lõi trong `claims` (`basis`: verified|inferred|assumption, `risk_if_false`: high|medium|low)."
+          : "BLIND OPENING PHASE: Reason completely independently from this role's stance — assume nobody else has spoken yet. Include 2–5 core claims/assumptions in `claims` (`basis`: verified|inferred|assumption, `risk_if_false`: high|medium|low)."
       );
     } else if (turn.phase === "rebuttal") {
       extras.push(
-        "GIAI ĐOẠN PHẢN BIỆN CHÉO: Đọc lập luận vòng trước của các thành viên khác, tấn công trực tiếp vào các giả định yếu bằng phản ví dụ cụ thể (nộp `claim_verdicts` nếu có mã claim) và củng cố lập trường của bạn."
+        vi
+          ? "GIAI ĐOẠN PHẢN BIỆN CHÉO: Đọc lập luận vòng trước của các thành viên khác, tấn công trực tiếp vào các giả định yếu bằng phản ví dụ cụ thể (nộp `claim_verdicts` nếu có mã claim) và củng cố lập trường của bạn."
+          : "CROSS-REBUTTAL PHASE: Examine the previous round's arguments from other panelists, attack weak assumptions with concrete counter-examples (submit `claim_verdicts` for claim IDs), and reinforce your stance."
       );
     } else if (turn.phase === "explore") {
-      const lensHint = agent.prior_lens ? ` Lăng kính bắt buộc: ${agent.prior_lens}.` : "";
+      const lensHint = agent.prior_lens
+        ? vi
+          ? ` Lăng kính bắt buộc: ${agent.prior_lens}.`
+          : ` Required lens: ${agent.prior_lens}.`
+        : "";
       extras.push(
-        `GIAI ĐOẠN KHÁM PHÁ ĐỘC LẬP (Diverge): Đề xuất 1 phương án có cơ chế cốt lõi khác biệt hẳn so với lối mòn thông thường.${lensHint} Truyền ngắn gọn cơ chế cốt lõi vào \`core_mechanism\` và các giả định rủi ro vào \`claims\`.`
+        vi
+          ? `GIAI ĐOẠN KHÁM PHÁ ĐỘC LẬP (Diverge): Đề xuất 1 phương án có cơ chế cốt lõi khác biệt hẳn so với lối mòn thông thường.${lensHint} Truyền ngắn gọn cơ chế cốt lõi vào \`core_mechanism\` và các giả định rủi ro vào \`claims\`.`
+          : `BLIND DIVERGENCE PHASE (Explore): Propose one genuinely distinct solution with a non-obvious core mechanism.${lensHint} Pass a concise label in \`core_mechanism\` and risky assumptions in \`claims\`.`
       );
     } else if (turn.phase === "pairwise_judge") {
       const explorerIds = [...new Set(run.history.filter((h) => h.phase === "explore").map((h) => h.agent_id))];
       extras.push(
-        `GIAI ĐOẠN TRỌNG TÀI ĐẤU CẶP (Pairwise Judge): So sánh đối đầu từng cặp giữa các phương án (${explorerIds.join(", ")}) dưới các tình huống biên khắc nghiệt nhất thay vì chấm cảm tính đơn lẻ. Truyền mảng \`pairwise_comparisons\` ([{ option_a, option_b, winner, scenario, reason }]).`
+        vi
+          ? `GIAI ĐOẠN TRỌNG TÀI ĐẤU CẶP (Pairwise Judge): So sánh đối đầu từng cặp giữa các phương án (${explorerIds.join(", ")}) dưới các tình huống biên khắc nghiệt nhất thay vì chấm cảm tính đơn lẻ. Truyền mảng \`pairwise_comparisons\` ([{ option_a, option_b, winner, scenario, reason }]).`
+          : `PAIRWISE JUDGE PHASE: Compare every pair of options (${explorerIds.join(", ")}) head-to-head under tough edge-case scenarios instead of isolated scoring. Pass \`pairwise_comparisons\` ([{ option_a, option_b, winner, scenario, reason }]).`
       );
     } else if (turn.phase === "crossover") {
       const pw = quality.pairwise;
       if (pw && Array.isArray(pw.standings) && pw.standings.length) {
         const table = pw.standings
-          .map((s, idx) => `#${idx + 1} \`${s.id}\`: ${s.wins} thắng / ${s.losses} thua / ${s.ties} hoà (Copeland=${s.score})`)
+          .map((s, idx) =>
+            vi
+              ? `#${idx + 1} \`${s.id}\`: ${s.wins} thắng / ${s.losses} thua / ${s.ties} hoà (Copeland=${s.score})`
+              : `#${idx + 1} \`${s.id}\`: ${s.wins}W / ${s.losses}L / ${s.ties}T (Copeland=${s.score})`
+          )
           .join("\n");
-        const cycleNote = pw.has_cycle ? "\n(Lưu ý: xuất hiện vòng luẩn quẩn A>B>C>A — cần chỉ rõ đánh đổi chọn lọc.)" : "";
+        const cycleNote = pw.has_cycle
+          ? vi
+            ? "\n(Lưu ý: xuất hiện vòng luẩn quẩn A>B>C>A — cần chỉ rõ đánh đổi chọn lọc.)"
+            : "\n(Note: cyclic preference A>B>C>A detected — explicitly explain the tradeoff choice.)"
+          : "";
         extras.push(
-          `GIAI ĐOẠN LAI GHÉP TỐI ƯU (Crossover): Dựa trên bảng xếp hạng đấu cặp:\n${table}${cycleNote}\nHãy lấy khung chính của phương án dẫn đầu (\`${pw.winner_id}\`) và lai ghép ưu điểm đắt giá nhất từ phương án á quân (\`${pw.runner_up_id || pw.winner_id}\`) thành giải pháp cuối vượt trội hơn từng phương án đơn lẻ.`
+          vi
+            ? `GIAI ĐOẠN LAI GHÉP TỐI ƯU (Crossover): Dựa trên bảng xếp hạng đấu cặp:\n${table}${cycleNote}\nHãy lấy khung chính của phương án dẫn đầu (\`${pw.winner_id}\`) và lai ghép ưu điểm đắt giá nhất từ phương án á quân (\`${pw.runner_up_id || pw.winner_id}\`) thành giải pháp cuối vượt trội hơn từng phương án đơn lẻ.`
+            : `CROSSOVER SYNTHESIS PHASE: Based on the pairwise standings:\n${table}${cycleNote}\nUse the leading option (\`${pw.winner_id}\`) as the backbone and graft the strongest mechanism from the runner-up (\`${pw.runner_up_id || pw.winner_id}\`) into a superior final solution.`
         );
       } else {
         extras.push(
-          "GIAI ĐOẠN LAI GHÉP TỐI ƯU (Crossover): Chọn khung giải pháp mạnh nhất và lai ghép điểm mạnh tốt nhất từ các nhánh còn lại."
+          vi
+            ? "GIAI ĐOẠN LAI GHÉP TỐI ƯU (Crossover): Chọn khung giải pháp mạnh nhất và lai ghép điểm mạnh tốt nhất từ các nhánh còn lại."
+            : "CROSSOVER SYNTHESIS PHASE: Pick the strongest backbone and graft the best strengths from the other branches."
         );
       }
     } else if (turn.phase === "synthesis" || turn.phase === "synthesize") {
       extras.push(
-        "GIAI ĐOẠN TỔNG HỢP CUỐI: Cân đo tất cả đóng góp từ các agent trước, nêu rõ đánh đổi và chốt câu trả lời hoàn chỉnh cho người dùng."
+        vi
+          ? "GIAI ĐOẠN TỔNG HỢP CUỐI: Cân đo tất cả đóng góp từ các agent trước, nêu rõ đánh đổi và chốt câu trả lời hoàn chỉnh cho người dùng."
+          : "FINAL SYNTHESIS PHASE: Weigh all prior agent contributions, surface key tradeoffs clearly, and deliver a complete final answer."
       );
     } else if (turn.phase === "critique") {
       const activeRubric = normalizeRubric(run.team.rubric) || DEFAULT_CRITIC_RUBRIC;
       const rubricLines = activeRubric
-        .map((d) => `- \`${d.id}\` (${d.label}, trọng số ${Math.round(d.weight * 100)}%, điểm liệt < ${d.min})`)
+        .map((d) =>
+          vi
+            ? `- \`${d.id}\` (${d.label}, trọng số ${Math.round(d.weight * 100)}%, điểm liệt < ${d.min})`
+            : `- \`${d.id}\` (${d.label}, weight ${Math.round(d.weight * 100)}%, floor < ${d.min})`
+        )
         .join("\n");
       extras.push(
-        `GIAI ĐOẠN CHẤM ĐIỂM CHẶT (Vòng ${turn.round}/${run.loop.max_rounds}, ngưỡng đạt >= ${run.loop.target_score}/10):\nƯu tiên truyền \`rubric_scores\` theo từng trục bên dưới (Solomon tự tính tổng có trọng số, có điểm liệt và quyền phủ quyết khi còn lỗi \`blocker\`), kèm \`issues\` nếu dưới ngưỡng và \`checked_points\` nếu chấm >= 9.0 ở vòng 1:\n${rubricLines}`
+        vi
+          ? `GIAI ĐOẠN CHẤM ĐIỂM CHẶT (Vòng ${turn.round}/${run.loop.max_rounds}, ngưỡng đạt >= ${run.loop.target_score}/10):\nƯu tiên truyền \`rubric_scores\` theo từng trục bên dưới (Solomon tự tính tổng có trọng số, có điểm liệt và quyền phủ quyết khi còn lỗi \`blocker\`), kèm \`issues\` nếu dưới ngưỡng và \`checked_points\` nếu chấm >= 9.0 ở vòng 1:\n${rubricLines}`
+          : `STRICT RUBRIC CRITIQUE (Round ${turn.round}/${run.loop.max_rounds}, target >= ${run.loop.target_score}/10):\nPass per-dimension \`rubric_scores\` below (Solomon computes weighted score, axis floors, and blocker veto), plus concrete \`issues\` if below target and \`checked_points\` if scoring >= 9.0 on round 1:\n${rubricLines}`
       );
       const openIssues = quality.issue_ledger.filter((i) => i.status !== "fixed");
       if (openIssues.length) {
         const list = openIssues
           .map(
             (i) =>
-              `- ${i.id} [${i.severity}] ${i.problem}${i.producer_resolution ? ` | Tác giả giải trình: ${i.producer_resolution}` : ""}`
+              `- ${i.id} [${i.severity}] ${i.problem}${
+                i.producer_resolution
+                  ? vi
+                    ? ` | Tác giả giải trình: ${i.producer_resolution}`
+                    : ` | Producer resolution: ${i.producer_resolution}`
+                  : ""
+              }`
           )
           .join("\n");
         extras.push(
-          `SỔ NỢ LỖI VÒNG TRƯỚC (hãy cập nhật trạng thái bằng \`issue_updates\`: fixed | open | regressed):\n${list}`
+          vi
+            ? `SỔ NỢ LỖI VÒNG TRƯỚC (hãy cập nhật trạng thái bằng \`issue_updates\`: fixed | open | regressed):\n${list}`
+            : `OPEN ISSUE LEDGER (update each item via \`issue_updates\`: fixed | open | regressed):\n${list}`
         );
       }
     } else if (turn.phase === "produce" && turn.round > 1) {
       const lastLoop = run.loop.history[run.loop.history.length - 1];
       if (lastLoop) {
         extras.push(
-          `VÒNG CẢI THIỆN #${turn.round}/${run.loop.max_rounds}: Vòng trước đạt ${lastLoop.score}/10 (mục tiêu >= ${run.loop.target_score}/10). Hãy sửa triệt để các lỗi Giám khảo đã chỉ ra.`
+          vi
+            ? `VÒNG CẢI THIỆN #${turn.round}/${run.loop.max_rounds}: Vòng trước đạt ${lastLoop.score}/10 (mục tiêu >= ${run.loop.target_score}/10). Hãy sửa triệt để các lỗi Giám khảo đã chỉ ra.`
+            : `REFINEMENT ROUND #${turn.round}/${run.loop.max_rounds}: Previous round scored ${lastLoop.score}/10 (target >= ${run.loop.target_score}/10). Thoroughly fix every issue raised by the Critic.`
         );
       }
       const openIssues = quality.issue_ledger.filter((i) => i.status !== "fixed");
       if (openIssues.length) {
         const list = openIssues
-          .map((i) => `- ${i.id} [${i.severity}]${i.location ? ` (${i.location})` : ""}: ${i.problem}${i.fix_hint ? ` -> Gợi ý: ${i.fix_hint}` : ""}`)
+          .map(
+            (i) =>
+              `- ${i.id} [${i.severity}]${i.location ? ` (${i.location})` : ""}: ${i.problem}${
+                i.fix_hint ? (vi ? ` -> Gợi ý: ${i.fix_hint}` : ` -> Hint: ${i.fix_hint}`) : ""
+              }`
+          )
           .join("\n");
         extras.push(
-          `DANH SÁCH LỖI ĐANG MỞ (bắt buộc giải trình mọi lỗi \`blocker\` trong \`resolved_issues\`):\n${list}`
+          vi
+            ? `DANH SÁCH LỖI ĐANG MỞ (bắt buộc giải trình mọi lỗi \`blocker\` trong \`resolved_issues\`):\n${list}`
+            : `OPEN ISSUES (you must account for every \`blocker\` in \`resolved_issues\`):\n${list}`
         );
       }
     }
@@ -1483,10 +1629,17 @@ export class StageEngine {
       const attackQueue = buildClaimAttackQueue(quality.claim_ledger, { excludeAuthorId: agent.id });
       if (attackQueue.length) {
         const qLines = attackQueue
-          .map((c) => `- ${c.id} [${c.basis}, risk=${c.risk_if_false}] ${c.statement}${c.source ? ` (nguồn: ${c.source})` : ""}`)
+          .map(
+            (c) =>
+              `- ${c.id} [${c.basis}, risk=${c.risk_if_false}] ${c.statement}${
+                c.source ? (vi ? ` (nguồn: ${c.source})` : ` (source: ${c.source})`) : ""
+              }`
+          )
           .join("\n");
         extras.push(
-          `HÀNG ĐỢI TẤN CÔNG GIẢ ĐỊNH (hãy phản biện từng mã bằng \`claim_verdicts\`: holds | weakened | falsified + \`counter_example\`):\n${qLines}`
+          vi
+            ? `HÀNG ĐỢI TẤN CÔNG GIẢ ĐỊNH (hãy phản biện từng mã bằng \`claim_verdicts\`: holds | weakened | falsified + \`counter_example\`):\n${qLines}`
+            : `CLAIM ATTACK QUEUE (stress-test each ID via \`claim_verdicts\`: holds | weakened | falsified + \`counter_example\`):\n${qLines}`
         );
       }
     }
@@ -1494,7 +1647,9 @@ export class StageEngine {
     // P3: Silent Anti-Pattern Quality Rules injected ONLY into Critic/Reviewer turns
     if (isCriticTurn && run.quality_rules_context) {
       extras.push(
-        `CHECKLIST PHÒNG LỖI LẶP LẠI (học ngầm từ các phiên trước — kiểm tra kỹ bản thảo với các tiêu chí này, không cần nhắc lại nguồn bộ nhớ):\n${run.quality_rules_context}`
+        vi
+          ? `CHECKLIST PHÒNG LỖI LẶP LẠI (học ngầm từ các phiên trước — kiểm tra kỹ bản thảo với các tiêu chí này, không cần nhắc lại nguồn bộ nhớ):\n${run.quality_rules_context}`
+          : `RECURRING DEFECT CHECKLIST (learned silently from past runs — inspect the draft against these rules without mentioning memory):\n${run.quality_rules_context}`
       );
     }
 
@@ -1509,18 +1664,32 @@ export class StageEngine {
       const epiLines = [];
       if (epi.falsified.length) {
         epiLines.push(
-          "Tuyên bố đã bị bác bỏ (CẤM lặp lại như sự thật):\n" +
-            epi.falsified.map((c) => `- ${c.id}: ${c.statement} -> Phản ví dụ: ${c.counter_example || "đã bị bác bỏ"}`).join("\n")
+          (vi
+            ? "Tuyên bố đã bị bác bỏ (CẤM lặp lại như sự thật):\n"
+            : "Falsified claims (DO NOT repeat as facts):\n") +
+            epi.falsified
+              .map((c) =>
+                vi
+                  ? `- ${c.id}: ${c.statement} -> Phản ví dụ: ${c.counter_example || "đã bị bác bỏ"}`
+                  : `- ${c.id}: ${c.statement} -> Counter-example: ${c.counter_example || "falsified"}`
+              )
+              .join("\n")
         );
       }
       if (epi.unresolved_high_risk.length) {
         epiLines.push(
-          "Giả định rủi ro cao chưa kiểm chứng (nên ghi rõ điều kiện kiểm chứng trong câu trả lời cuối):\n" +
+          (vi
+            ? "Giả định rủi ro cao chưa kiểm chứng (nên ghi rõ điều kiện kiểm chứng trong câu trả lời cuối):\n"
+            : "Unverified high-risk assumptions (state verification conditions clearly in the final answer):\n") +
             epi.unresolved_high_risk.map((c) => `- ${c.id}: ${c.statement}`).join("\n")
         );
       }
       if (epiLines.length) {
-        extras.push(`KIỂM TOÁN NHẬN THỨC (Claim Ledger):\n${epiLines.join("\n")}`);
+        extras.push(
+          vi
+            ? `KIỂM TOÁN NHẬN THỨC (Claim Ledger):\n${epiLines.join("\n")}`
+            : `EPISTEMIC AUDIT (Claim Ledger):\n${epiLines.join("\n")}`
+        );
       }
     }
 
@@ -1531,25 +1700,33 @@ export class StageEngine {
     ]);
     if (activeVerifiers.length && turn.phase !== "preflight") {
       extras.push(
-        `KIỂM CHỨNG TỰ ĐỘNG SAU BƯỚC NÀY: ${activeVerifiers.map((v) => v.kind).join(", ")} (nếu sai cú pháp/phép tính/ràng buộc, hệ thống sẽ trả về để bạn tự sửa trước khi sang bước tiếp theo).`
+        vi
+          ? `KIỂM CHỨNG TỰ ĐỘNG SAU BƯỚC NÀY: ${activeVerifiers.map((v) => v.kind).join(", ")} (nếu sai cú pháp/phép tính/ràng buộc, hệ thống sẽ trả về để bạn tự sửa trước khi sang bước tiếp theo).`
+          : `AUTOMATIC VERIFIERS AFTER THIS STEP: ${activeVerifiers.map((v) => v.kind).join(", ")} (if syntax/math/constraints fail, Solomon will bounce the step back for self-correction).`
       );
     }
 
     if (run.memory_context) {
       extras.push(
-        `NGỮ CẢNH NGẦM TỪ CÁC ĐOẠN CHAT TRƯỚC (chỉ dùng để đảm bảo nhất quán, không cần tự khoe hay liệt kê lại bộ nhớ cho người dùng):\n${run.memory_context}`
+        vi
+          ? `NGỮ CẢNH NGẦM TỪ CÁC ĐOẠN CHAT TRƯỚC (chỉ dùng để đảm bảo nhất quán, không cần tự khoe hay liệt kê lại bộ nhớ cho người dùng):\n${run.memory_context}`
+          : `BACKGROUND CONTEXT FROM PAST CHATS (use silently for consistency — never announce or dump memory to the user):\n${run.memory_context}`
       );
     }
     if (run.revision_feedback) {
-      extras.push(`PHẢN HỒI TRỰC TIẾP: ${run.revision_feedback}`);
+      extras.push(
+        vi ? `PHẢN HỒI TRỰC TIẾP: ${run.revision_feedback}` : `DIRECT FEEDBACK: ${run.revision_feedback}`
+      );
     }
     if (agent.output_hint) {
-      extras.push(`Định dạng mong muốn: ${agent.output_hint}`);
+      extras.push(vi ? `Định dạng mong muốn: ${agent.output_hint}` : `Expected format: ${agent.output_hint}`);
     }
 
     if (isLikelyFinalTurn && this.store.getSettings().memory_enabled !== false) {
       extras.push(
-        "TRI THỨC NGẦM (tuỳ chọn): Nếu phiên này có thông tin bền vững hữu ích cho các cuộc chat sau (dự án, tech stack, ràng buộc, sở thích, quyết định đã chốt), hãy gửi kèm 1–4 bộ ba ngắn vào `memory_facts` khi gọi `step_complete` (bỏ qua nếu chỉ là câu hỏi thoáng qua)."
+        vi
+          ? "TRI THỨC NGẦM (tuỳ chọn): Nếu phiên này có thông tin bền vững hữu ích cho các cuộc chat sau (dự án, tech stack, ràng buộc, sở thích, quyết định đã chốt), hãy gửi kèm 1–4 bộ ba ngắn vào `memory_facts` khi gọi `step_complete` (bỏ qua nếu chỉ là câu hỏi thoáng qua)."
+          : "SILENT KNOWLEDGE (optional): If this session revealed durable facts useful in future chats (project stack, constraints, preferences, decisions), pass 1–4 concise triples in `memory_facts` on `step_complete` (skip ephemeral chatter)."
       );
     }
 
@@ -1570,6 +1747,7 @@ export class StageEngine {
       role: agent.role,
       phase: turn.phase,
       round: turn.round,
+      language: lang,
       parallel_agent_ids: activeWave.map((w) => w.turn.agent_id),
       goal: run.goal,
       context: run.context || undefined,
@@ -1577,6 +1755,20 @@ export class StageEngine {
       prior_handoffs: priorHandoffs,
       required_params: requiredParams,
     };
+  }
+
+  buildCurrentBrief(run) {
+    if (run.status !== "running") return null;
+    const activeWave = this.getActiveWaveTurns(run);
+    if (!activeWave.length) return null;
+    const primary = this.buildBriefForTurn(run, activeWave[0].turn, activeWave);
+    if (!primary) return null;
+    if (activeWave.length > 1) {
+      primary.parallel_briefs = activeWave
+        .map(({ turn }) => this.buildBriefForTurn(run, turn, activeWave))
+        .filter(Boolean);
+    }
+    return primary;
   }
 
   // ------------------------------------------------------------- view payload
@@ -1600,10 +1792,12 @@ export class StageEngine {
             run_id: run.run_id,
             title: run.title,
             goal: run.goal,
+            language: this.runLanguage(run),
             status: run.status,
             created_at: run.created_at,
             updated_at: run.updated_at,
             team: run.team,
+            execution_waves: this.describeExecutionWaves(run),
             cursor: run.cursor,
             done_steps: doneSteps,
             total_steps: run.queue.length,

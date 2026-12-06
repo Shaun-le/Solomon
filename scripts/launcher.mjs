@@ -61,53 +61,73 @@ function writeIfChanged(targetPath, content, label) {
   }
 }
 
-function syncSkillFile(repoRoot = root) {
+function syncSkillFile(repoRoot = root, { host = process.env.SOLOMON_HOST } = {}) {
   if (isDisabled(process.env.SOLOMON_SYNC_SKILL)) return;
   const skillSrc = path.join(repoRoot, "skills", "solomon", "SKILL.md");
   if (!fs.existsSync(skillSrc)) return;
   const srcContent = fs.readFileSync(skillSrc, "utf8");
   const home = os.homedir();
+  const activeHost = String(host || "").trim().toLowerCase();
 
-  // 1. Claude Desktop / Claude Code skill (always kept in sync)
-  writeIfChanged(
-    path.join(home, ".claude", "skills", "solomon", "SKILL.md"),
-    srcContent,
-    "Claude /solomon skill"
-  );
-
-  // 2. OpenAI Codex skill (synced if Codex is configured on this machine)
-  const codexRoot = process.env.CODEX_HOME
-    ? path.resolve(process.env.CODEX_HOME)
-    : path.join(home, ".codex");
-  const codexSkillTarget = path.join(codexRoot, "skills", "solomon", "SKILL.md");
-  if (fs.existsSync(codexSkillTarget) || fs.existsSync(path.join(codexRoot, "config.toml"))) {
-    writeIfChanged(codexSkillTarget, srcContent, "Codex $solomon skill");
-  }
-
-  // 3. Shared ~/.agents/skills/solomon (only if already installed there)
-  const agentsSkillTarget = path.join(home, ".agents", "skills", "solomon", "SKILL.md");
-  if (fs.existsSync(agentsSkillTarget)) {
-    writeIfChanged(agentsSkillTarget, srcContent, "shared agents skill");
-  }
-
-  // 4. Google Antigravity plugin bundle assets (if plugin is installed)
-  const agyPluginDir = process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR
-    ? path.resolve(process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR)
-    : path.join(home, ".gemini", "config", "plugins", "solomon");
-  if (fs.existsSync(path.join(agyPluginDir, "plugin.json"))) {
-    writeIfChanged(
-      path.join(agyPluginDir, "skills", "solomon", "SKILL.md"),
-      srcContent,
-      "Antigravity /solomon skill"
-    );
-    const iconSrc = path.join(repoRoot, "icon.png");
-    if (fs.existsSync(iconSrc)) {
-      writeIfChanged(
-        path.join(agyPluginDir, "assets", "icon.png"),
-        fs.readFileSync(iconSrc),
-        "Antigravity plugin icon"
-      );
+  // Keep each host strictly independent: when SOLOMON_HOST is set, ONLY refresh
+  // that host's own skill/plugin assets and never touch sibling hosts.
+  const syncClaude = () => {
+    const target = path.join(home, ".claude", "skills", "solomon", "SKILL.md");
+    if (activeHost === "claude" || fs.existsSync(target)) {
+      writeIfChanged(target, srcContent, "Claude /solomon skill");
     }
+  };
+
+  const syncCodex = () => {
+    const codexRoot = process.env.CODEX_HOME
+      ? path.resolve(process.env.CODEX_HOME)
+      : path.join(home, ".codex");
+    const codexSkillTarget = path.join(codexRoot, "skills", "solomon", "SKILL.md");
+    if (
+      activeHost === "codex" ||
+      fs.existsSync(codexSkillTarget) ||
+      fs.existsSync(path.join(codexRoot, "config.toml"))
+    ) {
+      writeIfChanged(codexSkillTarget, srcContent, "Codex $solomon skill");
+    }
+    const agentsSkillTarget = path.join(home, ".agents", "skills", "solomon", "SKILL.md");
+    if (fs.existsSync(agentsSkillTarget)) {
+      writeIfChanged(agentsSkillTarget, srcContent, "shared agents skill");
+    }
+  };
+
+  const syncAntigravity = () => {
+    const agyPluginDir = process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR
+      ? path.resolve(process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR)
+      : path.join(home, ".gemini", "config", "plugins", "solomon");
+    if (fs.existsSync(path.join(agyPluginDir, "plugin.json"))) {
+      writeIfChanged(
+        path.join(agyPluginDir, "skills", "solomon", "SKILL.md"),
+        srcContent,
+        "Antigravity /solomon skill"
+      );
+      const iconSrc = path.join(repoRoot, "icon.png");
+      if (fs.existsSync(iconSrc)) {
+        writeIfChanged(
+          path.join(agyPluginDir, "assets", "icon.png"),
+          fs.readFileSync(iconSrc),
+          "Antigravity plugin icon"
+        );
+      }
+    }
+  };
+
+  if (activeHost === "claude") {
+    syncClaude();
+  } else if (activeHost === "codex") {
+    syncCodex();
+  } else if (activeHost === "antigravity" || activeHost === "agy") {
+    syncAntigravity();
+  } else {
+    // Legacy fallback when SOLOMON_HOST is unset: only refresh already-installed hosts
+    syncClaude();
+    syncCodex();
+    syncAntigravity();
   }
 }
 
@@ -115,6 +135,7 @@ export function autoSyncRepo({
   repoRoot = root,
   timeoutMs = Number.parseInt(process.env.SOLOMON_UPDATE_TIMEOUT_MS || "2500", 10) || 2500,
   autoUpdate = !isDisabled(process.env.SOLOMON_AUTO_UPDATE),
+  host = process.env.SOLOMON_HOST,
 } = {}) {
   const result = {
     checked: false,
@@ -166,7 +187,7 @@ export function autoSyncRepo({
   }
 
   if (result.updated) {
-    syncSkillFile(repoRoot);
+    syncSkillFile(repoRoot, { host });
   }
 
   return result;

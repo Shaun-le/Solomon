@@ -28,25 +28,26 @@ export const ANTIGRAVITY_RULES_MD = `# Solomon Multi-Agent Stage
 
 When the \`solomon_stage\` MCP server is connected, honor these behaviors cleanly:
 
-- **Slash commands (\`/solomon\`)**: Whenever the user starts a message with \`/solomon\` (case-insensitive), immediately route it to the matching Solomon MCP tool (\`summon_stage\`, \`save_team\`, \`open_studio\`, \`view_stage\`, \`list_teams\`, \`cancel_run\`, or \`forget_memory\`) even if \`auto_mode\` is \`manual\`.
-- **Zero pre-installed workflows (chat-first)**: Solomon ships with no built-in workflows. When the user asks to create or install a workflow in chat, design tailored agents and save them with \`save_team\`. When running \`summon_stage\` before any workflow is installed, compose 2–5 tailored \`custom_agents\` on the fly so the stage runs immediately, then briefly offer to save the squad via \`save_team\` afterward.
-- **Smart auto-stage**: Follow the active \`auto_mode\` configured in Solomon (\`smart\` by default). In \`smart\` mode, use \`summon_stage\` for complex multi-perspective analysis, architecture debates, planning, writing/critique loops, or design reviews; skip Solomon for trivial greetings, quick lookups, or simple single-step file edits.
+- **Explicit trigger only (\`/solomon\` or \`@solomon\`)**: By default (\`auto_mode = manual\`), NEVER auto-trigger Solomon on ordinary prompts. Only invoke Solomon MCP tools when the user explicitly writes \`/solomon\` or \`@solomon\` (case-insensitive) or explicitly asks to use Solomon. Honor \`/solomon\` / \`@solomon\` immediately even in \`manual\` mode.
+- **Preview before running**: When summoned via \`summon_stage\`, open the stage in \`ready\` state (\`auto_start: false\`, the default) FIRST. Briefly present the proposed multi-agent system (agents, roles, responsibilities, and sequential/parallel execution flow) so the user can review or customize in Canvas (\`Customize\`) or chat. Do NOT run \`step_complete\` until the user clicks **Run** or confirms in chat.
+- **Zero pre-installed workflows & save after completion**: Solomon ships with no built-in workflows. When the user asks to create or install a workflow in chat, design tailored agents and save them with \`save_team\`. When running \`summon_stage\` before any workflow is installed, compose 2–5 tailored \`custom_agents\` on the fly, present them for review first, and after the task completes concisely ask the user whether they would like to save this workflow via \`save_team\` for future reuse.
+- **Match user language**: Always compose agent names, roles, prompts, preview summaries, \`speech\` labels, and \`output\` in the language of the user's question (Vietnamese if asked in Vietnamese, English if asked in English).
 - **Clean stage updates**: When stepping through agents via \`step_complete\`, keep \`speech\` to a brief 2–5 word activity phrase and put the full substantive work in \`output\`.
-- **Silent memory**: Do not announce or dump Solomon's background Knowledge Graph unless the user explicitly asks or invokes \`/solomon forget\`.
+- **Silent memory**: Do not announce or dump Solomon's background Knowledge Graph unless the user explicitly asks or invokes \`/solomon memory\` / \`/solomon forget\`.
 `;
 
 const PLUGIN_README_MD = `# Solomon — Multi-Agent Stage
 
-Minimalist animated multi-agent stage and visual workflow canvas inside Google Antigravity.
+Minimalist animated multi-agent stage and visual workflow canvas inside Google Antigravity (isolated local data in \`~/.solomon/antigravity/\`).
 
-## Quick Commands
+## Quick Commands (\`/solomon\` or \`@solomon\`)
 
+- \`/solomon <goal>\` or \`@solomon <goal>\` — prepare your workflow (or ad-hoc squad) for review before clicking \`Run\`
 - \`/solomon create <description>\` — design and install a custom multi-agent workflow via chat
-- \`/solomon <goal>\` — run your default workflow (or an instant ad-hoc squad if none are installed yet)
-- \`/solomon debate <topic>\` — run a multi-perspective Debate Council (\`debate\` mode)
-- \`/solomon loop <task>\` — run a scored Critic–Refiner loop (\`critic_loop\` mode)
-- \`/solomon explore <goal>\` — run Explore-Prune divergence, pairwise judging & crossover
-- \`/solomon plan <goal>\` — open ready stage so you can customize in Canvas before clicking \`Run\`
+- \`/solomon debate <topic>\` — prepare a multi-perspective Debate Council (\`debate\` mode)
+- \`/solomon loop <task>\` — prepare a scored Critic–Refiner loop (\`critic_loop\` mode)
+- \`/solomon explore <goal>\` — prepare Explore-Prune divergence, pairwise judging & crossover
+- \`/solomon graph <goal>\` — prepare parallel DAG branches converging to a synthesis
 - \`/solomon studio\` — open the visual Workflow Canvas customizer
 
 You can also open **Solomon Stage** or **Solomon Canvas** from Antigravity's Side Pane (\`+\` menu) or Left Sidebar.
@@ -84,6 +85,7 @@ export function installAntigravityPlugin({
   nodePath = process.execPath,
   dryRun = false,
   noAutoUpdate = false,
+  autoMode = null,
 } = {}) {
   const launcherEntry = path.join(repoRoot, "scripts", "launcher.mjs");
   const serverEntry = path.join(repoRoot, "server", "index.mjs");
@@ -116,10 +118,15 @@ export function installAntigravityPlugin({
 
   const entryPoint = noAutoUpdate ? serverEntry : launcherEntry;
   const nextEnv = {
-    SOLOMON_AUTO_MODE: "smart",
+    SOLOMON_HOST: "antigravity",
+    SOLOMON_AUTO_MODE: "manual",
     SOLOMON_LANGUAGE: "en",
     ...prevEnv,
   };
+  if (!nextEnv.SOLOMON_HOST) nextEnv.SOLOMON_HOST = "antigravity";
+  if (autoMode && ["manual", "smart", "always"].includes(autoMode)) {
+    nextEnv.SOLOMON_AUTO_MODE = autoMode;
+  }
   if (noAutoUpdate) {
     nextEnv.SOLOMON_AUTO_UPDATE = "false";
   } else if (!("SOLOMON_AUTO_UPDATE" in prevEnv)) {
@@ -185,10 +192,12 @@ if (isDirectRun) {
   const dryRun = args.includes("--dry-run");
   const noAutoUpdate = args.includes("--no-auto-update");
   const dirIdx = args.indexOf("--dir");
+  const modeIdx = args.indexOf("--auto-mode");
   const pluginDir =
     dirIdx >= 0 && args[dirIdx + 1] ? path.resolve(args[dirIdx + 1]) : defaultAntigravityPluginDir();
+  const autoMode = modeIdx >= 0 && args[modeIdx + 1] ? args[modeIdx + 1] : null;
 
-  const res = installAntigravityPlugin({ pluginDir, dryRun, noAutoUpdate });
+  const res = installAntigravityPlugin({ pluginDir, dryRun, noAutoUpdate, autoMode });
   if (dryRun) {
     console.log(`Target Antigravity Plugin: ${res.pluginDir}`);
     console.log("plugin.json:");

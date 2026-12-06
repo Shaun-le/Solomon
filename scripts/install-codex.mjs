@@ -120,11 +120,13 @@ export function upsertCodexMcpConfig(
 ) {
   const prevEnv = parseExistingSolomonEnv(existingToml);
   const mergedEnv = {
-    SOLOMON_AUTO_MODE: "smart",
+    SOLOMON_HOST: "codex",
+    SOLOMON_AUTO_MODE: "manual",
     SOLOMON_LANGUAGE: "en",
     ...prevEnv,
     ...env,
   };
+  if (!mergedEnv.SOLOMON_HOST) mergedEnv.SOLOMON_HOST = "codex";
 
   const base = stripSolomonSections(existingToml);
   const blockLines = [
@@ -153,6 +155,7 @@ export function installCodex({
   dryRun = false,
   skipSkill = false,
   noAutoUpdate = false,
+  autoMode = null,
 } = {}) {
   const launcherEntry = path.join(repoRoot, "scripts", "launcher.mjs");
   const serverEntry = path.join(repoRoot, "server", "index.mjs");
@@ -167,6 +170,9 @@ export function installCodex({
     envPatch.SOLOMON_AUTO_UPDATE = "false";
   } else if (!("SOLOMON_AUTO_UPDATE" in prevEnv)) {
     envPatch.SOLOMON_AUTO_UPDATE = "true";
+  }
+  if (autoMode && ["manual", "smart", "always"].includes(autoMode)) {
+    envPatch.SOLOMON_AUTO_MODE = autoMode;
   }
 
   const nextToml = upsertCodexMcpConfig(existingToml, {
@@ -232,11 +238,13 @@ if (isDirectRun) {
   const installAgentsSkill = args.includes("--agents-skill");
   const cfgIdx = args.indexOf("--config");
   const skillIdx = args.indexOf("--skill-dir");
+  const modeIdx = args.indexOf("--auto-mode");
 
   const configPath =
     cfgIdx >= 0 && args[cfgIdx + 1] ? path.resolve(args[cfgIdx + 1]) : defaultCodexConfigPath();
   const skillDir =
     skillIdx >= 0 && args[skillIdx + 1] ? path.resolve(args[skillIdx + 1]) : defaultCodexSkillDir();
+  const autoMode = modeIdx >= 0 && args[modeIdx + 1] ? args[modeIdx + 1] : null;
 
   const res = installCodex({
     configPath,
@@ -245,6 +253,7 @@ if (isDirectRun) {
     dryRun,
     skipSkill,
     noAutoUpdate,
+    autoMode,
   });
 
   if (dryRun) {
@@ -257,7 +266,7 @@ if (isDirectRun) {
     console.log(`Registered "solomon" (${noAutoUpdate ? "static" : "auto-sync"}) in ${res.configPath}`);
     if (res.skillTarget) console.log(`Installed $solomon skill -> ${res.skillTarget}`);
     if (res.agentsSkillTarget) console.log(`Installed shared skill -> ${res.agentsSkillTarget}`);
-    console.log("Restart Codex (or open a new Codex session) and invoke $solomon <goal> (or /solomon <goal>).");
-    console.log("Tip for Codex CLI: run `npm run stage` (or `npx solomon stage`) to watch the live animated stage in your browser.");
+    console.log("Restart Codex (or open a new Codex session) and invoke $solomon <goal> (or /solomon or @solomon <goal>).");
+    console.log("Tip for Codex CLI: run `npx solomon stage --host codex` to watch the live animated stage in your browser.");
   }
 }

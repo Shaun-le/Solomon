@@ -23,6 +23,8 @@ const skillSrc = path.join(root, "skills", "solomon", "SKILL.md");
 const dryRun = process.argv.includes("--dry-run");
 const skipSkill = process.argv.includes("--no-skill");
 const noAutoUpdate = process.argv.includes("--no-auto-update");
+const modeIdx = process.argv.indexOf("--auto-mode");
+const autoMode = modeIdx >= 0 && process.argv[modeIdx + 1] ? process.argv[modeIdx + 1] : null;
 
 function claudeConfigPath() {
   if (process.platform === "darwin") {
@@ -54,10 +56,15 @@ const prevEnv =
 
 const entryPoint = noAutoUpdate ? serverEntry : launcherEntry;
 const nextEnv = {
-  SOLOMON_AUTO_MODE: "smart",
+  SOLOMON_HOST: "claude",
+  SOLOMON_AUTO_MODE: "manual",
   SOLOMON_LANGUAGE: "en",
   ...prevEnv,
 };
+if (!nextEnv.SOLOMON_HOST) nextEnv.SOLOMON_HOST = "claude";
+if (autoMode && ["manual", "smart", "always"].includes(autoMode)) {
+  nextEnv.SOLOMON_AUTO_MODE = autoMode;
+}
 if (noAutoUpdate) {
   nextEnv.SOLOMON_AUTO_UPDATE = "false";
 } else if (!("SOLOMON_AUTO_UPDATE" in prevEnv)) {

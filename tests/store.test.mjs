@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { SolomonStore } from "../src/store.mjs";
+import { resolveSolomonDataDir, SolomonStore } from "../src/store.mjs";
 
 function makeTempStore(env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-store-"));
@@ -11,7 +11,7 @@ function makeTempStore(env = {}) {
   return { dir, store };
 }
 
-test("store starts clean with zero pre-installed workflows and defaults to smart auto_mode + English", () => {
+test("store starts clean with zero pre-installed workflows and defaults to manual auto_mode + English", () => {
   const { dir, store } = makeTempStore({
     SOLOMON_AUTO_MODE: "${user_config.auto_mode}",
     SOLOMON_LANGUAGE: "${user_config.language}",
@@ -19,7 +19,7 @@ test("store starts clean with zero pre-installed workflows and defaults to smart
   });
   try {
     const settings = store.getSettings();
-    assert.equal(settings.auto_mode, "smart");
+    assert.equal(settings.auto_mode, "manual");
     assert.equal(settings.default_team, "");
     assert.equal(settings.language, "en");
 
@@ -27,6 +27,40 @@ test("store starts clean with zero pre-installed workflows and defaults to smart
     assert.equal(teams.length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("hosts (antigravity, claude, codex) resolve independent isolated data directories", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-hosts-"));
+  try {
+    const agyDir = resolveSolomonDataDir({ env: { SOLOMON_HOST: "antigravity" }, homeDir: fakeHome });
+    const claudeDir = resolveSolomonDataDir({ env: { SOLOMON_HOST: "claude" }, homeDir: fakeHome });
+    const codexDir = resolveSolomonDataDir({ env: { SOLOMON_HOST: "codex" }, homeDir: fakeHome });
+    const customDir = resolveSolomonDataDir({
+      env: { SOLOMON_HOST: "codex", SOLOMON_HOME: path.join(fakeHome, "custom") },
+      homeDir: fakeHome,
+    });
+
+    assert.equal(agyDir, path.join(fakeHome, ".solomon", "antigravity"));
+    assert.equal(claudeDir, path.join(fakeHome, ".solomon", "claude"));
+    assert.equal(codexDir, path.join(fakeHome, ".solomon", "codex"));
+    assert.equal(customDir, path.join(fakeHome, "custom"));
+
+    const agyStore = new SolomonStore({ dataDir: agyDir });
+    const claudeStore = new SolomonStore({ dataDir: claudeDir });
+
+    agyStore.saveTeam({
+      id: "agy-only",
+      name: "Antigravity Team",
+      agents: [
+        { name: "A", prompt: "Do A." },
+        { name: "B", prompt: "Do B." },
+      ],
+    });
+    assert.equal(agyStore.listTeams().length, 1);
+    assert.equal(claudeStore.listTeams().length, 0);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
 

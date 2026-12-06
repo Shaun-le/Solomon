@@ -40,13 +40,14 @@ function copyMinimalRepo(dest) {
   fs.copyFileSync(path.join(root, "icon.png"), path.join(dest, "icon.png"));
 }
 
-test("launcher auto-pulls new remote commits, rebuilds server, refreshes skill, preserves user data, and keeps MCP stdout pure JSON-RPC", async () => {
+test("launcher auto-pulls new remote commits, rebuilds server, refreshes ONLY active host skill, preserves user data, and keeps MCP stdout pure JSON-RPC", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-sync-"));
   const bareRemote = path.join(tmp, "remote.git");
   const authorRepo = path.join(tmp, "author");
   const installedDir = path.join(tmp, "installed-plugin");
   const fakeHome = path.join(tmp, "home");
-  const solomonHome = path.join(fakeHome, ".solomon");
+  const solomonHome = path.join(fakeHome, ".solomon", "antigravity");
+  let child = null;
 
   try {
     fs.mkdirSync(bareRemote, { recursive: true });
@@ -68,13 +69,16 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes skill, 
     // Ensure build.mjs leaves the git checkout clean so auto-sync runs cleanly
     assert.equal(git(installedDir, ["status", "--porcelain"]), "");
 
-    // Seed existing Antigravity plugin & Codex config in fakeHome to verify multi-host skill sync
+    // Seed Antigravity plugin AND sibling Codex/Claude configs to verify strict host isolation
     const fakeAgyDir = path.join(fakeHome, ".gemini", "config", "plugins", "solomon");
     fs.mkdirSync(fakeAgyDir, { recursive: true });
     fs.writeFileSync(path.join(fakeAgyDir, "plugin.json"), '{"name":"solomon"}\n', "utf8");
-    const fakeCodexDir = path.join(fakeHome, ".codex");
-    fs.mkdirSync(fakeCodexDir, { recursive: true });
-    fs.writeFileSync(path.join(fakeCodexDir, "config.toml"), "[mcp_servers.solomon]\n", "utf8");
+    const fakeCodexSkill = path.join(fakeHome, ".codex", "skills", "solomon", "SKILL.md");
+    fs.mkdirSync(path.dirname(fakeCodexSkill), { recursive: true });
+    fs.writeFileSync(fakeCodexSkill, "codex-pinned-v1\n", "utf8");
+    const fakeClaudeSkill = path.join(fakeHome, ".claude", "skills", "solomon", "SKILL.md");
+    fs.mkdirSync(path.dirname(fakeClaudeSkill), { recursive: true });
+    fs.writeFileSync(fakeClaudeSkill, "claude-pinned-v1\n", "utf8");
 
     // Seed private user data in SOLOMON_HOME (must remain untouched after update)
     fs.mkdirSync(path.join(solomonHome, "memory"), { recursive: true });
@@ -95,12 +99,12 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes skill, 
     git(authorRepo, ["commit", "-m", "release 2.9.9-synced"]);
     git(authorRepo, ["push", "origin", "main"]);
 
-    // Spawn launcher.mjs just like Claude Desktop does and immediately write initialize on stdin
-    const child = spawn(process.execPath, [path.join(installedDir, "scripts", "launcher.mjs")], {
+    // Spawn launcher.mjs as Antigravity host and immediately write initialize on stdin
+    child = spawn(process.execPath, [path.join(installedDir, "scripts", "launcher.mjs")], {
       env: {
         ...process.env,
         HOME: fakeHome,
-        SOLOMON_HOME: solomonHome,
+        SOLOMON_HOST: "antigravity",
         SOLOMON_AUTO_UPDATE: "true",
         SOLOMON_UPDATE_TIMEOUT_MS: "5000",
       },
@@ -136,23 +140,23 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes skill, 
     assert.equal(responses[0].result.serverInfo.name, "solomon");
     assert.equal(responses[0].result.serverInfo.version, "2.9.9-synced");
 
-    // Verify /solomon skills were automatically refreshed across Claude, Codex, and Antigravity
-    const syncedSkill = fs.readFileSync(path.join(fakeHome, ".claude", "skills", "solomon", "SKILL.md"), "utf8");
-    assert.match(syncedSkill, /synced-v2\.9\.9/);
-    const syncedCodexSkill = fs.readFileSync(path.join(fakeHome, ".codex", "skills", "solomon", "SKILL.md"), "utf8");
-    assert.match(syncedCodexSkill, /synced-v2\.9\.9/);
+    // Verify ONLY Antigravity's skill was refreshed; Claude & Codex skills remain completely untouched!
     const syncedAgySkill = fs.readFileSync(
-      path.join(fakeHome, ".gemini", "config", "plugins", "solomon", "skills", "solomon", "SKILL.md"),
+      path.join(fakeAgyDir, "skills", "solomon", "SKILL.md"),
       "utf8"
     );
     assert.match(syncedAgySkill, /synced-v2\.9\.9/);
+    assert.equal(fs.readFileSync(fakeClaudeSkill, "utf8"), "claude-pinned-v1\n");
+    assert.equal(fs.readFileSync(fakeCodexSkill, "utf8"), "codex-pinned-v1\n");
 
     // Verify user's private local data was NEVER modified
     assert.equal(fs.readFileSync(privateGraphPath, "utf8"), privateMarker);
-
-    child.stdin.end();
-    await new Promise((resolve) => child.on("exit", resolve));
   } finally {
+    if (child && !child.killed) {
+      child.stdin.end();
+      child.kill("SIGTERM");
+      await new Promise((resolve) => child.once("exit", resolve));
+    }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

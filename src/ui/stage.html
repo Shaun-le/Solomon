@@ -597,7 +597,10 @@
     overflow: hidden;
     user-select: none;
     touch-action: none;
+    cursor: grab;
   }
+  .canvas-area.is-panning { cursor: grabbing; }
+  .canvas-area.is-panning .c-node { pointer-events: none; }
   .canvas-viewport {
     position: absolute;
     inset: 0;
@@ -744,7 +747,7 @@
     box-shadow: var(--shadow-card);
   }
   .zoom-btn {
-    width: 26px;
+    width: 30px;
     height: 26px;
     border: 0;
     background: transparent;
@@ -754,6 +757,12 @@
     justify-content: center;
     cursor: pointer;
     border-bottom: 1px solid var(--hairline);
+  }
+  .zoom-btn.zoom-pct {
+    font-size: 9.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
   }
   .zoom-btn:last-child { border-bottom: 0; }
   .zoom-btn:hover { background: var(--soft); color: var(--ink); }
@@ -1765,7 +1774,7 @@
       node_loop: "Vòng lặp",
       node_gate: "Chờ duyệt",
       node_output: "Kết quả",
-      pal_hint: "Kéo thả node · Bấm cổng tròn để nối nhánh song song",
+      pal_hint: "Kéo nền để di chuyển · Lăn chuột để phóng to/thu nhỏ · Bấm cổng tròn để nối nhánh",
       working: "Đang làm",
       thinking: "Đang suy nghĩ",
       done: "Xong",
@@ -1777,6 +1786,11 @@
       approve: "Duyệt & tiếp",
       revise: "Sửa lại",
       feedback_ph: "Góp ý ngắn (tuỳ chọn)…",
+      save_wf_prompt: "Lưu workflow này cho lần sau?",
+      save_wf_updated: "Lưu thay đổi workflow này?",
+      save_wf_name_ph: "Đặt tên workflow…",
+      save_wf_btn: "Lưu workflow",
+      dismiss: "Bỏ qua",
       display_name: "Tên hiển thị",
       role: "Vai trò",
       appearance: "Ngoại hình Solomon",
@@ -1808,9 +1822,9 @@
       settings_ok: "Đã cập nhật cài đặt",
       run_sent: "Đã bắt đầu chạy sân khấu",
       stop_sent: "Đã dừng phiên",
-      no_chat_surface: "Gõ /solomon (hoặc $solomon) trong khung chat để chạy agent",
+      no_chat_surface: "Gõ /solomon hoặc @solomon (hoặc $solomon) trong khung chat để chạy agent",
       empty_title: "Chưa có workflow nào được cài",
-      empty_desc: "Mô tả workflow bạn muốn ngay trong khung chat để Solomon tự thiết kế và cài đặt, hoặc gõ /solomon <mục tiêu> để chạy nhanh đội hình tạm.",
+      empty_desc: "Mô tả workflow bạn muốn ngay trong khung chat để Solomon tự thiết kế và cài đặt, hoặc gõ /solomon <mục tiêu> hay @solomon <mục tiêu> để xem trước đội hình tạm.",
       create_via_chat: "Tạo bằng chat",
       open_canvas: "Mở Canvas",
       chat_prompt_sent: "Đã gửi yêu cầu tạo workflow vào chat",
@@ -1838,7 +1852,7 @@
       node_loop: "Loop",
       node_gate: "Approval",
       node_output: "Output",
-      pal_hint: "Drag nodes · Click ports to wire parallel branches",
+      pal_hint: "Drag background to pan · Scroll wheel to zoom · Click ports to wire branches",
       working: "Working",
       thinking: "Thinking",
       done: "Done",
@@ -1850,6 +1864,11 @@
       approve: "Approve",
       revise: "Revise",
       feedback_ph: "Optional note…",
+      save_wf_prompt: "Save this workflow for reuse?",
+      save_wf_updated: "Save workflow changes?",
+      save_wf_name_ph: "Workflow name…",
+      save_wf_btn: "Save workflow",
+      dismiss: "Dismiss",
       display_name: "Display name",
       role: "Role",
       appearance: "Solomon look",
@@ -1881,9 +1900,9 @@
       settings_ok: "Settings updated",
       run_sent: "Stage run started",
       stop_sent: "Run stopped",
-      no_chat_surface: "Use /solomon (or $solomon) in chat to run agents",
+      no_chat_surface: "Use /solomon or @solomon (or $solomon) in chat to run agents",
       empty_title: "No workflows installed yet",
-      empty_desc: "Describe the workflow you want in chat and Solomon will design and install it for you — or run /solomon <goal> to spin up an ad-hoc squad right away.",
+      empty_desc: "Describe the workflow you want in chat and Solomon will design and install it for you — or run /solomon <goal> / @solomon <goal> to preview an ad-hoc squad before running.",
       create_via_chat: "Create via chat",
       open_canvas: "Open Canvas",
       chat_prompt_sent: "Sent workflow request to chat",
@@ -1961,6 +1980,9 @@
   let openPopover = null;   // "outfit" | "settings" | null
   let previewActionIdx = 0;
   let approvalFeedback = "";
+  let saveWorkflowName = "";
+  let saveWorkflowRunId = null;
+  const dismissedSaveRuns = new Set();
   let toast = null;
   let busy = false;
   let pollTimer = null;
@@ -1971,7 +1993,12 @@
   let inspectorMount = null;
 
   const isDark = () => document.documentElement.dataset.theme === "dark";
-  const lang = () => (payload && payload.settings && payload.settings.language === "vi") ? "vi" : "en";
+  const uiLang = () => (payload && payload.settings && payload.settings.language === "vi") ? "vi" : "en";
+  const runLang = () => {
+    const rl = payload && payload.run && payload.run.language;
+    return (rl === "vi" || rl === "en") ? rl : uiLang();
+  };
+  const lang = () => (activeView === "stage" && payload && payload.run && payload.run.language) ? runLang() : uiLang();
   const tr = k => (I18N[lang()] || I18N.en)[k] || k;
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -2275,6 +2302,42 @@
     return `M ${x1} ${y1} C ${x1 + 22} ${y1}, ${x1 + 22} ${laneY}, ${midX} ${laneY} C ${x2 - 28} ${laneY}, ${x2 - 28} ${y2}, ${x2 - 3} ${y2}`;
   }
 
+  const MIN_ZOOM = 0.25;
+  const MAX_ZOOM = 2.0;
+
+  function applyCanvasTransform() {
+    const area = document.querySelector("[data-canvas-area]");
+    const vp = document.querySelector("[data-canvas-vp]");
+    if (vp) vp.style.transform = `translate(${canvasPan.x}px,${canvasPan.y}px) scale(${canvasZoom})`;
+    if (area) {
+      const step = Math.max(8, 16 * canvasZoom);
+      area.style.backgroundSize = `${step}px ${step}px`;
+      area.style.backgroundPosition = `${canvasPan.x}px ${canvasPan.y}px`;
+    }
+    const pct = document.querySelector("[data-zoom-pct]");
+    if (pct) pct.textContent = `${Math.round(canvasZoom * 100)}%`;
+  }
+
+  function zoomCanvasAt(nextZoom, clientX, clientY) {
+    const area = document.querySelector("[data-canvas-area]");
+    const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(nextZoom * 100) / 100));
+    if (area) {
+      const r = area.getBoundingClientRect();
+      const mx = clientX != null ? clientX - r.left : r.width / 2;
+      const my = clientY != null ? clientY - r.top : r.height / 2;
+      const worldX = (mx - canvasPan.x) / canvasZoom;
+      const worldY = (my - canvasPan.y) / canvasZoom;
+      canvasZoom = clamped;
+      canvasPan = {
+        x: Math.round(mx - worldX * canvasZoom),
+        y: Math.round(my - worldY * canvasZoom),
+      };
+    } else {
+      canvasZoom = clamped;
+    }
+    applyCanvasTransform();
+  }
+
   function fitCanvasToView() {
     const area = document.querySelector("[data-canvas-area]");
     const vp = document.querySelector("[data-canvas-vp]");
@@ -2289,17 +2352,17 @@
       maxX = Math.max(maxX, p.x + d.w);
       maxY = Math.max(maxY, p.y + d.h);
     }
-    const contentW = maxX - minX + 44;
-    const contentH = maxY - minY + 86;
+    const contentW = Math.max(1, maxX - minX) + 56;
+    const contentH = Math.max(1, maxY - minY) + 96;
     const availW = area.clientWidth || 540;
     const availH = area.clientHeight || 480;
-    const z = Math.min(1, Math.max(0.65, Math.min(availW / contentW, availH / contentH)));
+    const z = Math.min(1, Math.max(MIN_ZOOM, Math.min(availW / contentW, availH / contentH)));
     canvasZoom = Math.round(z * 100) / 100;
     canvasPan = {
       x: Math.round((availW - (maxX - minX) * canvasZoom) / 2 - minX * canvasZoom),
-      y: Math.round(Math.max(16, (availH - 40 - (maxY - minY) * canvasZoom) / 2 - minY * canvasZoom)),
+      y: Math.round(Math.max(18, (availH - 40 - (maxY - minY) * canvasZoom) / 2 - minY * canvasZoom)),
     };
-    vp.style.transform = `translate(${canvasPan.x}px,${canvasPan.y}px) scale(${canvasZoom})`;
+    applyCanvasTransform();
   }
 
   function validateDraft(team) {
@@ -2558,6 +2621,39 @@
     updateToastDom();
   }
 
+  function workflowSaveState(run, teams) {
+    if (!run || run.status !== "completed" || !run.team) return null;
+    if (dismissedSaveRuns.has(run.run_id)) return null;
+    const saved = run.team.id && run.team.id !== "ad-hoc"
+      ? (teams || []).find(t => t.id === run.team.id)
+      : null;
+    if (!saved) return "unsaved";
+    if (saved.mode !== run.team.mode) return "modified";
+    const a1 = Array.isArray(saved.agents) ? saved.agents : [];
+    const a2 = Array.isArray(run.team.agents) ? run.team.agents : [];
+    if (a1.length !== a2.length) return "modified";
+    for (let i = 0; i < a1.length; i += 1) {
+      if (
+        a1[i].id !== a2[i].id ||
+        a1[i].name !== a2[i].name ||
+        a1[i].role !== a2[i].role ||
+        a1[i].prompt !== a2[i].prompt
+      ) {
+        return "modified";
+      }
+    }
+    const e1 = JSON.stringify(saved.graph?.edges || []);
+    const e2 = JSON.stringify(run.team.graph?.edges || []);
+    return e1 !== e2 ? "modified" : null;
+  }
+
+  function defaultSuggestedWorkflowName(run) {
+    if (!run || !run.team) return "";
+    if (run.team.id && run.team.id !== "ad-hoc" && run.team.name) return run.team.name;
+    const raw = String(run.title || run.goal || run.team.name || "").trim();
+    return raw.length > 48 ? raw.slice(0, 48).trim() : raw;
+  }
+
   function patchStageDynamicState(team) {
     const app = document.getElementById("app");
     const run = payload && payload.run;
@@ -2675,9 +2771,10 @@
       }
     }
 
-    // Compact inline approval bar ONLY when waiting_approval
+    // Compact inline bar: approval gate when paused, or "Save workflow?" prompt when completed
     const approvalMount = app.querySelector("[data-approval-mount]");
     if (approvalMount) {
+      const saveNeed = workflowSaveState(run, payload && payload.teams);
       if (isWaiting && run.pending_approval) {
         const existingInput = approvalMount.querySelector("#approval-feedback");
         if (!existingInput) {
@@ -2692,6 +2789,28 @@
                 <button class="btn sm emerald" data-approve="approve" ${busy ? "disabled" : ""}>${esc(tr("approve"))}</button>
                 <button class="btn sm" data-approve="revise" ${busy ? "disabled" : ""}>${esc(tr("revise"))}</button>
                 <button class="btn sm danger" data-approve="reject" ${busy ? "disabled" : ""}>${esc(tr("stop"))}</button>
+              </div>
+            </div>
+          `;
+        }
+      } else if (saveNeed) {
+        if (saveWorkflowRunId !== run.run_id) {
+          saveWorkflowRunId = run.run_id;
+          saveWorkflowName = defaultSuggestedWorkflowName(run);
+        }
+        const existingSave = approvalMount.querySelector("#save-wf-name");
+        if (!existingSave || existingSave.dataset.forRun !== run.run_id) {
+          const promptLabel = saveNeed === "modified" ? tr("save_wf_updated") : tr("save_wf_prompt");
+          approvalMount.innerHTML = `
+            <div class="approval-bar" data-save-wf-bar>
+              <div class="approval-label">
+                <span class="approval-dot" style="background:var(--emerald)"></span>
+                <span>${esc(promptLabel)}</span>
+              </div>
+              <div class="approval-controls">
+                <input id="save-wf-name" data-for-run="${esc(run.run_id)}" class="approval-input" type="text" placeholder="${esc(tr("save_wf_name_ph"))}" value="${esc(saveWorkflowName)}"/>
+                <button class="btn sm emerald" data-save-run-wf ${busy ? "disabled" : ""}>${ICONS.save}<span>${esc(tr("save_wf_btn"))}</span></button>
+                <button class="btn sm" data-dismiss-save-wf ${busy ? "disabled" : ""}>${esc(tr("dismiss"))}</button>
               </div>
             </div>
           `;
@@ -2739,9 +2858,9 @@
         <div class="field">
           <label>${esc(tr("auto_mode"))}</label>
           <select data-setting-select="auto_mode">
+            <option value="manual" ${settings.auto_mode === "manual" ? "selected" : ""}>Manual (/solomon, @solomon)</option>
             <option value="smart" ${settings.auto_mode === "smart" ? "selected" : ""}>Smart</option>
             <option value="always" ${settings.auto_mode === "always" ? "selected" : ""}>Always</option>
-            <option value="manual" ${settings.auto_mode === "manual" ? "selected" : ""}>Manual</option>
           </select>
         </div>
         <div class="field">
@@ -2822,9 +2941,10 @@
               <div data-nodes-layer></div>
             </div>
             <div class="zoom-ctrl">
-              <button class="zoom-btn" data-zoom="in" title="+">${ICONS.plus}</button>
-              <button class="zoom-btn" data-zoom="out" title="-">${ICONS.minus}</button>
-              <button class="zoom-btn" data-zoom="fit" title="Fit">${ICONS.fit}</button>
+              <button class="zoom-btn" data-zoom="in" title="Zoom in (+)">${ICONS.plus}</button>
+              <button class="zoom-btn zoom-pct" data-zoom="fit" data-zoom-pct title="Fit view (0)">${Math.round(canvasZoom * 100)}%</button>
+              <button class="zoom-btn" data-zoom="out" title="Zoom out (-)">${ICONS.minus}</button>
+              <button class="zoom-btn" data-zoom="fit" title="Fit whole system">${ICONS.fit}</button>
             </div>
             <div class="valid-pill ${valid.ok ? "" : "warn"}">${ICONS.checkCircle}<span>${esc(valid.text)}</span></div>
           </div>
@@ -2837,6 +2957,7 @@
     renderCanvasNodesAndEdges();
     renderInspector();
     if (canvasZoom === 1 && canvasPan.x === 0 && canvasPan.y === 0) fitCanvasToView();
+    else applyCanvasTransform();
     updateToastDom();
   }
 
@@ -3204,13 +3325,19 @@
           arguments: { run_id: run.run_id },
         });
         if (res && res.structuredContent) applyPayload(res.structuredContent);
+        const vi = runLang() === "vi";
         const sent = sendChatPrompt(
-          `Tôi đã bấm Run trên sân khấu Solomon (run_id="${run.run_id}"). Hãy chạy trọn vẹn các lượt agent bằng step_complete (chỉ đặt trạng thái ngắn trong speech) rồi trình bày kết quả cuối cùng.`
+          vi
+            ? `Tôi đã bấm Run trên sân khấu Solomon (run_id="${run.run_id}"). Hãy chạy trọn vẹn các lượt agent bằng step_complete (chỉ đặt trạng thái ngắn trong speech) rồi trình bày kết quả cuối cùng bằng Tiếng Việt.`
+            : `I clicked Run on the Solomon stage (run_id="${run.run_id}"). Please execute all agent turns via step_complete (keep speech to a short 2–5 word activity label) and present the final answer in English.`
         );
         showToast(tr(sent ? "run_sent" : "no_chat_surface"));
       } else if (team) {
+        const vi = uiLang() === "vi";
         const sent = sendChatPrompt(
-          `Hãy gọi summon_stage với team_id="${team.id}" cho yêu cầu hiện tại của tôi và chạy trọn vẹn đội hình trên sân khấu Solomon.`
+          vi
+            ? `Hãy gọi summon_stage với team_id="${team.id}" cho yêu cầu hiện tại của tôi.`
+            : `Please call summon_stage with team_id="${team.id}" for my current request.`
         );
         showToast(tr(sent ? "run_sent" : "no_chat_surface"));
       }
@@ -3270,12 +3397,123 @@
   }
 
   // ===========================================================================
-  // 11. Canvas Dragging & Port-Linking Pointer Handlers
+  // 11. Canvas Panning, Mouse-Wheel Zoom, Node Dragging & Port-Linking Handlers
   // ===========================================================================
   let dragState = null; // { nodeId, startClientX, startClientY, origX, origY, moved }
+  let panState = null;  // { pointerId, area, startClientX, startClientY, origPanX, origPanY, moved }
+  let spacePressed = false;
+
+  function isEditableTarget(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+  }
+
+  document.addEventListener("keydown", ev => {
+    if (activeView !== "canvas" || isEditableTarget(ev.target)) return;
+    if (ev.code === "Space") {
+      spacePressed = true;
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === "+" || ev.key === "=") {
+      ev.preventDefault();
+      zoomCanvasAt(canvasZoom * 1.15);
+      return;
+    }
+    if (ev.key === "-" || ev.key === "_") {
+      ev.preventDefault();
+      zoomCanvasAt(canvasZoom / 1.15);
+      return;
+    }
+    if (ev.key === "0") {
+      ev.preventDefault();
+      fitCanvasToView();
+      return;
+    }
+    if (ev.key === "ArrowLeft") { ev.preventDefault(); canvasPan.x += 56; applyCanvasTransform(); return; }
+    if (ev.key === "ArrowRight") { ev.preventDefault(); canvasPan.x -= 56; applyCanvasTransform(); return; }
+    if (ev.key === "ArrowUp") { ev.preventDefault(); canvasPan.y += 56; applyCanvasTransform(); return; }
+    if (ev.key === "ArrowDown") { ev.preventDefault(); canvasPan.y -= 56; applyCanvasTransform(); }
+  });
+
+  document.addEventListener("keyup", ev => {
+    if (ev.code === "Space") spacePressed = false;
+  });
+  window.addEventListener("blur", () => { spacePressed = false; });
+
+  document.addEventListener("wheel", ev => {
+    if (activeView !== "canvas" || !draft) return;
+    const area = ev.target && ev.target.closest ? ev.target.closest("[data-canvas-area]") : null;
+    if (!area) return;
+    ev.preventDefault();
+
+    const unit = ev.deltaMode === 1 ? 16 : (ev.deltaMode === 2 ? 240 : 1);
+    const dx = ev.deltaX * unit;
+    const dy = ev.deltaY * unit;
+
+    // Trackpad pinch (ctrlKey) or Cmd/Ctrl + wheel -> smooth cursor-anchored zoom
+    if (ev.ctrlKey || ev.metaKey) {
+      const factor = Math.exp(-Math.max(-180, Math.min(180, dy)) * 0.008);
+      zoomCanvasAt(canvasZoom * factor, ev.clientX, ev.clientY);
+      return;
+    }
+
+    // Shift + wheel -> horizontal pan left/right
+    if (ev.shiftKey) {
+      const shiftDelta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+      canvasPan.x = Math.round(canvasPan.x - shiftDelta);
+      applyCanvasTransform();
+      return;
+    }
+
+    // Two-finger horizontal swipe on trackpad or horizontal wheel -> smooth 2D pan
+    if (Math.abs(dx) > 0 && Math.abs(dx) >= Math.abs(dy) * 0.45) {
+      canvasPan.x = Math.round(canvasPan.x - dx);
+      canvasPan.y = Math.round(canvasPan.y - dy);
+      applyCanvasTransform();
+      return;
+    }
+
+    // Standard vertical mouse wheel -> smooth cursor-anchored zoom in/out
+    if (dy !== 0) {
+      const factor = Math.exp(-Math.max(-240, Math.min(240, dy)) * 0.0022);
+      zoomCanvasAt(canvasZoom * factor, ev.clientX, ev.clientY);
+    }
+  }, { passive: false });
+
+  document.addEventListener("dblclick", ev => {
+    if (activeView !== "canvas" || !draft) return;
+    const area = ev.target && ev.target.closest ? ev.target.closest("[data-canvas-area]") : null;
+    if (!area) return;
+    if (ev.target.closest("[data-node],[data-port-out],[data-port-in],.zoom-ctrl,.valid-pill,[data-del-edge]")) return;
+    fitCanvasToView();
+  });
 
   document.addEventListener("pointerdown", ev => {
     if (activeView !== "canvas" || !draft) return;
+
+    const area = ev.target.closest("[data-canvas-area]");
+    const onOverlay = Boolean(ev.target.closest(".zoom-ctrl,.valid-pill"));
+
+    // Middle mouse button or Space+drag anywhere on canvas -> pan canvas
+    if (area && !onOverlay && (ev.button === 1 || (spacePressed && ev.button === 0))) {
+      ev.preventDefault();
+      panState = {
+        pointerId: ev.pointerId,
+        area,
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        origPanX: canvasPan.x,
+        origPanY: canvasPan.y,
+        moved: false,
+      };
+      area.classList.add("is-panning");
+      try { area.setPointerCapture(ev.pointerId); } catch {}
+      return;
+    }
+
+    if (ev.button !== 0) return;
 
     // Clicking out-port starts linking
     const outPort = ev.target.closest("[data-port-out]");
@@ -3322,27 +3560,42 @@
       return;
     }
 
-    // Clicking empty canvas background
-    if (ev.target.closest("[data-canvas-area]") && !ev.target.closest(".zoom-ctrl,.valid-pill")) {
-      linkingFrom = null;
-      linkMouse = null;
-      if (selectedNodeId !== "__workflow__") {
-        selectedNodeId = "__workflow__";
-        renderCanvasNodesAndEdges();
-        renderInspector();
-      }
+    // Dragging empty canvas background -> pan left/right/up/down; simple click deselects node
+    if (area && !onOverlay && !ev.target.closest("[data-del-edge]")) {
+      panState = {
+        pointerId: ev.pointerId,
+        area,
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        origPanX: canvasPan.x,
+        origPanY: canvasPan.y,
+        moved: false,
+      };
+      area.classList.add("is-panning");
+      try { area.setPointerCapture(ev.pointerId); } catch {}
     }
   });
 
   document.addEventListener("pointermove", ev => {
     if (activeView !== "canvas" || !draft) return;
+    if (panState) {
+      const dx = ev.clientX - panState.startClientX;
+      const dy = ev.clientY - panState.startClientY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) panState.moved = true;
+      canvasPan = {
+        x: Math.round(panState.origPanX + dx),
+        y: Math.round(panState.origPanY + dy),
+      };
+      applyCanvasTransform();
+      return;
+    }
     if (dragState) {
       const dx = (ev.clientX - dragState.startClientX) / canvasZoom;
       const dy = (ev.clientY - dragState.startClientY) / canvasZoom;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragState.moved = true;
       draft.graph.nodes[dragState.nodeId] = {
-        x: Math.round(Math.max(6, dragState.origX + dx)),
-        y: Math.round(Math.max(6, dragState.origY + dy)),
+        x: Math.round(Math.max(-180, Math.min(2200, dragState.origX + dx))),
+        y: Math.round(Math.max(-180, Math.min(1600, dragState.origY + dy))),
       };
       renderCanvasNodesAndEdges();
       return;
@@ -3353,12 +3606,32 @@
     }
   });
 
-  document.addEventListener("pointerup", ev => {
+  function finishCanvasPointer(ev) {
+    if (panState) {
+      const wasMoved = panState.moved;
+      const area = panState.area;
+      const pid = panState.pointerId;
+      panState = null;
+      if (area) {
+        area.classList.remove("is-panning");
+        try { if (area.hasPointerCapture && area.hasPointerCapture(pid)) area.releasePointerCapture(pid); } catch {}
+      }
+      if (!wasMoved) {
+        const hadLink = Boolean(linkingFrom);
+        linkingFrom = null;
+        linkMouse = null;
+        if (selectedNodeId !== "__workflow__" || hadLink) {
+          selectedNodeId = "__workflow__";
+          renderCanvasNodesAndEdges();
+          renderInspector();
+        }
+      }
+    }
     if (dragState) {
       dragState = null;
     }
-    if (linkingFrom) {
-      const inPort = ev.target.closest("[data-port-in]");
+    if (linkingFrom && ev) {
+      const inPort = ev.target && ev.target.closest ? ev.target.closest("[data-port-in]") : null;
       if (inPort) {
         addCanvasEdge(linkingFrom, inPort.dataset.portIn);
         linkingFrom = null;
@@ -3366,7 +3639,10 @@
         renderCanvasNodesAndEdges();
       }
     }
-  });
+  }
+
+  document.addEventListener("pointerup", finishCanvasPointer);
+  document.addEventListener("pointercancel", () => finishCanvasPointer(null));
 
   function clientToCanvas(cx, cy) {
     const area = document.querySelector("[data-canvas-area]");
@@ -3393,6 +3669,7 @@
   document.addEventListener("input", ev => {
     const el = ev.target;
     if (el.id === "approval-feedback") { approvalFeedback = el.value; return; }
+    if (el.id === "save-wf-name") { saveWorkflowName = el.value; return; }
     if (!draft) return;
 
     if (el.dataset.agField) {
@@ -3432,6 +3709,8 @@
     }
     if (el.dataset.pickTeam !== undefined) {
       const val = el.value;
+      canvasZoom = 1;
+      canvasPan = { x: 0, y: 0 };
       if (val === "__new__") {
         draft = makeBlankWorkflowDraft();
         selectedNodeId = draft.agents[0].id;
@@ -3483,6 +3762,8 @@
       draft = team ? cloneTeamForCanvas(team) : makeBlankWorkflowDraft();
       selectedNodeId = draft.agents[0]?.id || "__workflow__";
       openPopover = null;
+      canvasZoom = 1;
+      canvasPan = { x: 0, y: 0 };
       activeView = "canvas";
       stopPoll();
       render(true);
@@ -3504,6 +3785,46 @@
       await triggerStopRun();
       return;
     }
+    if (el.dataset.dismissSaveWf !== undefined && payload && payload.run) {
+      dismissedSaveRuns.add(payload.run.run_id);
+      patchStageDynamicState(effectiveTeam());
+      return;
+    }
+    if (el.dataset.saveRunWf !== undefined && payload && payload.run && payload.run.team && !busy) {
+      const run = payload.run;
+      const arg = JSON.parse(JSON.stringify(run.team));
+      const chosenName = String(saveWorkflowName || "").trim();
+      if (chosenName) arg.name = chosenName;
+      if (!arg.id || arg.id === "ad-hoc") delete arg.id;
+      delete arg.builtin;
+      delete arg.customized;
+      delete arg.updated_at;
+      if (isStandalone) {
+        dismissedSaveRuns.add(run.run_id);
+        showToast(tr("saved_ok"));
+        patchStageDynamicState(effectiveTeam());
+        return;
+      }
+      busy = true;
+      render(false);
+      try {
+        const res = await request("tools/call", { name: "save_team", arguments: arg });
+        if (res && res.isError) throw new Error(res.content?.[0]?.text || "Save failed");
+        if (res && res.structuredContent) {
+          payload.teams = res.structuredContent.teams;
+          payload.settings = res.structuredContent.settings;
+          draft = cloneTeamForCanvas(res.structuredContent.team);
+        }
+        dismissedSaveRuns.add(run.run_id);
+        showToast(tr("saved_ok"));
+      } catch (err) {
+        showToast(String(err.message || err), true);
+      } finally {
+        busy = false;
+        render(false);
+      }
+      return;
+    }
     if (el.dataset.approve && payload && payload.run && !busy) {
       const decision = el.dataset.approve;
       const runId = payload.run.run_id;
@@ -3518,11 +3839,16 @@
         });
         approvalFeedback = "";
         if (res && res.structuredContent) applyPayload(res.structuredContent);
+        const vi = runLang() === "vi";
         const msg = decision === "approve"
-          ? `Tôi đã duyệt bước ${agentName} trên sân khấu Solomon (run_id="${runId}"). Hãy tiếp tục lượt kế tiếp bằng step_complete.`
+          ? (vi
+              ? `Tôi đã duyệt bước ${agentName} trên sân khấu Solomon (run_id="${runId}"). Hãy tiếp tục lượt kế tiếp bằng step_complete.`
+              : `I approved ${agentName} on the Solomon stage (run_id="${runId}"). Please continue the next turn via step_complete.`)
           : decision === "revise"
-            ? `Tôi yêu cầu ${agentName} chỉnh sửa lại trên sân khấu Solomon (run_id="${runId}"). Hãy làm lại lượt đó theo góp ý mới rồi gọi step_complete.`
-            : `Tôi đã dừng phiên sân khấu Solomon (${runId}).`;
+            ? (vi
+                ? `Tôi yêu cầu ${agentName} chỉnh sửa lại trên sân khấu Solomon (run_id="${runId}"). Hãy làm lại lượt đó theo góp ý mới rồi gọi step_complete.`
+                : `I requested revisions for ${agentName} on the Solomon stage (run_id="${runId}"). Please redo that turn with the feedback and call step_complete.`)
+            : (vi ? `Tôi đã dừng phiên sân khấu Solomon (${runId}).` : `I stopped the Solomon stage run (${runId}).`);
         const sent = sendChatPrompt(msg);
         if (!sent && decision !== "reject") showToast(tr("no_chat_surface"));
       } catch (err) {
@@ -3611,7 +3937,9 @@
           id: newId,
           name: `Agent ${n}`,
           role: preset.name,
-          prompt: "Đóng góp góc nhìn chuyên sâu từ vai trò của bạn.",
+          prompt: uiLang() === "vi"
+            ? "Đóng góp góc nhìn chuyên sâu từ vai trò của bạn."
+            : "Contribute focused domain insight from your assigned role.",
           approval_after: false,
           bot: {
             cast: castKey,
@@ -3638,11 +3966,9 @@
 
     // Zoom controls
     if (el.dataset.zoom) {
-      if (el.dataset.zoom === "in") canvasZoom = Math.min(1.35, Math.round((canvasZoom + 0.12) * 100) / 100);
-      if (el.dataset.zoom === "out") canvasZoom = Math.max(0.6, Math.round((canvasZoom - 0.12) * 100) / 100);
+      if (el.dataset.zoom === "in") { zoomCanvasAt(canvasZoom * 1.15); return; }
+      if (el.dataset.zoom === "out") { zoomCanvasAt(canvasZoom / 1.15); return; }
       if (el.dataset.zoom === "fit") { fitCanvasToView(); return; }
-      const vp = document.querySelector("[data-canvas-vp]");
-      if (vp) vp.style.transform = `translate(${canvasPan.x}px,${canvasPan.y}px) scale(${canvasZoom})`;
       return;
     }
 

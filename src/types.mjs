@@ -116,6 +116,33 @@ export const AUTO_MODES = ["smart", "always", "manual"];
 export const STAGE_THEMES = ["studio", "arena", "lab", "minimal"];
 export const LANGUAGES = ["vi", "en"];
 
+const VI_DIACRITIC_RE =
+  /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+const VI_UNACCENTED_RE =
+  /\b(khong|nhung|nguoi|duoc|tieng viet|giup minh|cho toi|hay viet|phan tich|tranh bien|thiet ke|he thong|toi muon|cua toi|nhu the nao|tai sao)\b/i;
+
+/**
+ * Detect whether a user prompt/goal is Vietnamese or English so Solomon agents
+ * automatically match the user's question language.
+ * @param {string} text
+ * @param {"vi" | "en"} [fallback]
+ * @returns {"vi" | "en"}
+ */
+export function detectLanguage(text, fallback = "en") {
+  const safeFallback = LANGUAGES.includes(fallback) ? fallback : "en";
+  const s = String(text || "").trim();
+  if (!s) return safeFallback;
+  if (/\b(in english|answer in english|reply in english)\b|bằng tiếng anh|trả lời tiếng anh/i.test(s)) {
+    return "en";
+  }
+  if (/\b(in vietnamese|answer in vietnamese|reply in vietnamese)\b|bằng tiếng việt|trả lời tiếng việt/i.test(s)) {
+    return "vi";
+  }
+  if (VI_DIACRITIC_RE.test(s) || VI_UNACCENTED_RE.test(s)) return "vi";
+  if (/[a-zA-Z]/.test(s)) return "en";
+  return safeFallback;
+}
+
 const LEGACY_HEAD_MAP = {
   dual: "antenna2",
   cap: "hat",
@@ -456,7 +483,7 @@ export function normalizeTeam(raw, opts = {}) {
 export function normalizeSettings(raw = {}) {
   const s = raw && typeof raw === "object" ? raw : {};
   return {
-    auto_mode: AUTO_MODES.includes(s.auto_mode) ? s.auto_mode : "smart",
+    auto_mode: AUTO_MODES.includes(s.auto_mode) ? s.auto_mode : "manual",
     default_team:
       typeof s.default_team === "string" && s.default_team.trim()
         ? slugify(s.default_team, "")
