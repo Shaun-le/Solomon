@@ -50,8 +50,19 @@ test("MCP protocol exposes tools, prompts, smart instructions, and valid MCP App
     assert.doesNotThrow(() => new Function(match[1]), "stage.html inline script must be valid JS");
 
     const prompts = await proto.handleMessage({ jsonrpc: "2.0", id: 4, method: "prompts/list" });
+    assert.equal(prompts.result.prompts[0].name, "solomon");
     assert.ok(prompts.result.prompts.some((p) => p.name === "studio"));
     assert.ok(prompts.result.prompts.some((p) => p.name === "debate"));
+    assert.match(init.result.instructions, /SLASH COMMANDS \(`\/solomon`\)/);
+
+    const slashPrompt = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "prompts/get",
+      params: { name: "solomon", arguments: { command: "debate Node vs Go" } },
+    });
+    assert.match(slashPrompt.result.messages[0].content.text, /devils-council/);
+    assert.match(slashPrompt.result.messages[0].content.text, /Node vs Go/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

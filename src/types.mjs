@@ -438,6 +438,7 @@ export function normalizeSettings(raw = {}) {
     outfit: OUTFIT_SETS.includes(s.outfit) ? s.outfit : "default",
     logo_theme: LOGO_THEMES.includes(s.logo_theme) ? s.logo_theme : "auto",
     show_prompts: Boolean(s.show_prompts),
+    memory_enabled: s.memory_enabled === undefined ? true : Boolean(s.memory_enabled),
   };
 }
 

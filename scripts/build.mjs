@@ -22,7 +22,9 @@ const modules = [
   "protocol.mjs",
   "engine.mjs",
   "store.mjs",
+  "memory.mjs",
   "presets.mjs",
+  "slash.mjs",
   "types.mjs",
 ];
 

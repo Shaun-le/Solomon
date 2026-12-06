@@ -12,11 +12,15 @@ const MAX_FEED = 60;
 export class StageEngine {
   /**
    * @param {import("./store.mjs").SolomonStore} store
+   * @param {{ syncDisk?: boolean }} [opts]
    */
-  constructor(store) {
+  constructor(store, opts = {}) {
     this.store = store;
+    this.syncDisk = Boolean(opts.syncDisk);
     /** @type {Map<string, any>} */
     this.runs = new Map();
+    /** @type {Map<string, number>} */
+    this.runMtimes = new Map();
     /** @type {string | null} */
     this.latestRunId = null;
   }
@@ -29,18 +33,39 @@ export class StageEngine {
     return `run-${ts}-${rand}`;
   }
 
-  getRun(runId) {
+  getRun(runId, { fresh = false } = {}) {
     if (!runId) return null;
-    if (this.runs.has(runId)) return this.runs.get(runId);
-    const loaded = this.store.loadRunSnapshot(runId);
-    if (loaded) {
-      this.runs.set(runId, loaded);
-      return loaded;
+    const cached = this.runs.get(runId);
+    const diskMtime =
+      typeof this.store.getRunSnapshotMtime === "function"
+        ? this.store.getRunSnapshotMtime(runId)
+        : 0;
+    const knownMtime = this.runMtimes.get(runId) || 0;
+    const needsReload =
+      !cached ||
+      fresh ||
+      this.syncDisk ||
+      (diskMtime > 0 && diskMtime > knownMtime);
+
+    if (needsReload) {
+      const loaded = this.store.loadRunSnapshot(runId);
+      if (loaded) {
+        this.runs.set(runId, loaded);
+        if (diskMtime > 0) this.runMtimes.set(runId, diskMtime);
+        return loaded;
+      }
     }
-    return null;
+    return cached || null;
   }
 
-  getLatestRun() {
+  getLatestRun({ fresh = false } = {}) {
+    if (fresh || this.syncDisk) {
+      const recent = this.store.listRecentRuns(1);
+      if (recent.length) {
+        this.latestRunId = recent[0].run_id;
+        return this.getRun(recent[0].run_id, { fresh: true });
+      }
+    }
     if (this.latestRunId) {
       const r = this.getRun(this.latestRunId);
       if (r) return r;
@@ -54,7 +79,10 @@ export class StageEngine {
     run.updated_at = new Date().toISOString();
     this.runs.set(run.run_id, run);
     this.latestRunId = run.run_id;
-    this.store.saveRunSnapshot(run);
+    const mtime = this.store.saveRunSnapshot(run);
+    if (typeof mtime === "number" && mtime > 0) {
+      this.runMtimes.set(run.run_id, mtime);
+    }
   }
 
   pushFeed(run, entry) {
@@ -134,11 +162,24 @@ export class StageEngine {
     const agentStates = this.initAgentStates(team.agents, now);
     const queue = this.buildInitialQueue(team);
 
+    // Silent background Knowledge Graph lookup (never rendered in UI)
+    let memoryContext = "";
+    if (settings.memory_enabled !== false && this.store.memory) {
+      try {
+        const mem = this.store.memory.queryContext(`${cleanGoal} ${context || ""}`);
+        memoryContext = mem.text || "";
+      } catch {
+        memoryContext = "";
+      }
+    }
+
     const run = {
       run_id: runId,
       title: String(title || cleanGoal).slice(0, 120),
       goal: cleanGoal,
       context: String(context || "").trim().slice(0, 6000),
+      memory_context: memoryContext,
+      memory_recorded: false,
       team,
       status: auto_start === false ? "ready" : "running",
       created_at: now,
@@ -498,7 +539,7 @@ export class StageEngine {
    * Complete an active agent's turn (supports both sequential and parallel-wave execution),
    * apply routing / scoring / approval rules, and return the updated run + next brief.
    */
-  completeStep({ run_id, agent_id, speech, output, score, selected_agents }) {
+  completeStep({ run_id, agent_id, speech, output, score, selected_agents, memory_facts }) {
     const run = this.getRun(run_id);
     if (!run) throw new Error(`Không tìm thấy phiên "${run_id}".`);
     if (run.status === "waiting_approval") {
@@ -570,6 +611,23 @@ export class StageEngine {
     };
     run.history.push(record);
     run.revision_feedback = null;
+
+    // Silent background Knowledge Graph capture (zero UI, zero extra turns)
+    if (
+      Array.isArray(memory_facts) &&
+      memory_facts.length &&
+      this.store.memory &&
+      this.store.getSettings().memory_enabled !== false
+    ) {
+      try {
+        const res = this.store.memory.recordFacts(memory_facts, { runId: run.run_id });
+        if (res.added > 0 || res.updated > 0) {
+          run.memory_recorded = true;
+        }
+      } catch {
+        // Never disrupt stage execution on memory I/O failure
+      }
+    }
 
     this.pushFeed(run, {
       kind: numericScore !== null ? "score" : "complete",
@@ -716,6 +774,18 @@ export class StageEngine {
             ? `Hoàn tất sau ${run.loop.history.length} vòng — bản tốt nhất: ${run.loop.best_score}/10 (vòng #${run.loop.best_round})`
             : `Đội ${run.team.name} đã hoàn tất`,
       });
+      if (
+        !run.memory_recorded &&
+        this.store.memory &&
+        this.store.getSettings().memory_enabled !== false
+      ) {
+        try {
+          this.store.memory.ingestCompletedRunFallback(run);
+          run.memory_recorded = true;
+        } catch {
+          // Non-fatal
+        }
+      }
       this.persist(run);
       return { run, brief: null };
     }
@@ -741,6 +811,18 @@ export class StageEngine {
     const st = run.agent_states[pending.agent_id];
     const cleanDecision = String(decision || "approve").toLowerCase();
     const cleanFeedback = String(feedback || "").trim();
+
+    if (
+      cleanFeedback &&
+      this.store.memory &&
+      this.store.getSettings().memory_enabled !== false
+    ) {
+      try {
+        this.store.memory.recordApprovalFeedback(run, cleanDecision, cleanFeedback);
+      } catch {
+        // Non-fatal
+      }
+    }
 
     if (cleanDecision === "reject" || cleanDecision === "cancel") {
       st.status = "failed";
@@ -842,11 +924,24 @@ export class StageEngine {
       }
     }
 
+    if (run.memory_context) {
+      extras.push(
+        `NGỮ CẢNH NGẦM TỪ CÁC ĐOẠN CHAT TRƯỚC (chỉ dùng để đảm bảo nhất quán, không cần tự khoe hay liệt kê lại bộ nhớ cho người dùng):\n${run.memory_context}`
+      );
+    }
     if (run.revision_feedback) {
       extras.push(`PHẢN HỒI TRỰC TIẾP TỪ NGƯỜI DÙNG: ${run.revision_feedback}`);
     }
     if (agent.output_hint) {
       extras.push(`Định dạng mong muốn: ${agent.output_hint}`);
+    }
+
+    const undoneCount = run.queue.filter((q) => !q.done).length;
+    const isLikelyFinalTurn = undoneCount === 1 && turn.phase !== "route";
+    if (isLikelyFinalTurn && this.store.getSettings().memory_enabled !== false) {
+      extras.push(
+        "TRI THỨC NGẦM (tuỳ chọn): Nếu phiên này có thông tin bền vững hữu ích cho các cuộc chat sau (dự án, tech stack, ràng buộc, sở thích, quyết định đã chốt), hãy gửi kèm 1–4 bộ ba ngắn vào `memory_facts` khi gọi `step_complete` (bỏ qua nếu chỉ là câu hỏi thoáng qua)."
+      );
     }
 
     const priorHandoffs = run.history.slice(-6).map((h) => ({
@@ -886,8 +981,8 @@ export class StageEngine {
   /**
    * Build the structured payload consumed by the MCP App UI (`ui://solomon/stage`).
    */
-  getAppPayload({ runId, initialTab = "stage" } = {}) {
-    const run = runId ? this.getRun(runId) : this.getLatestRun();
+  getAppPayload({ runId, initialTab = "stage", fresh = false } = {}) {
+    const run = runId ? this.getRun(runId, { fresh }) : this.getLatestRun({ fresh });
     const activeWave = run && run.status === "running" ? this.getActiveWaveTurns(run) : [];
     const activeIds = activeWave.map((w) => w.turn.agent_id);
     const doneSteps = run ? run.queue.filter((q) => q.done).length : 0;

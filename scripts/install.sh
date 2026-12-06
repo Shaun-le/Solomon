@@ -24,7 +24,7 @@ if [ -d "$INSTALL_DIR/.git" ]; then
 else
   echo "Cloning Solomon into $INSTALL_DIR..."
   rm -rf "$INSTALL_DIR"
-  git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
+  git clone --single-branch "$REPO_URL" "$INSTALL_DIR"
 fi
 
 node "$INSTALL_DIR/scripts/build.mjs"
@@ -33,5 +33,8 @@ node "$INSTALL_DIR/scripts/install-claude.mjs"
 
 echo ""
 echo "Solomon installed successfully!"
+echo "- Auto-sync enabled: restarting Claude pulls new commits from GitHub automatically."
+echo "- Personal data & memory stay strictly private & local in: ~/.solomon/"
 echo "- MCPB bundle also built at: $INSTALL_DIR/dist/solomon.mcpb"
-echo "- Restart Claude Desktop and ask any question (or say 'Mở Solomon Studio')."
+echo "- Slash command skill installed at: ~/.claude/skills/solomon/SKILL.md"
+echo "- Restart Claude Desktop and type /solomon <goal> (or /solomon studio)."

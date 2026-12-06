@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { MemoryGraph } from "./memory.mjs";
 import { PRESET_TEAMS } from "./presets.mjs";
 import {
   cleanEnvValue,
@@ -28,6 +29,7 @@ export class SolomonStore {
     this.teamsDir = path.join(this.dataDir, "teams");
     this.runsDir = path.join(this.dataDir, "runs");
     this.settingsFile = path.join(this.dataDir, "settings.json");
+    this.memory = new MemoryGraph({ dataDir: this.dataDir });
     this.ensureDirs();
   }
 
@@ -52,9 +54,13 @@ export class SolomonStore {
     const envAuto = cleanEnvValue(this.env.SOLOMON_AUTO_MODE);
     const envLang = cleanEnvValue(this.env.SOLOMON_LANGUAGE);
     const envTeam = cleanEnvValue(this.env.SOLOMON_DEFAULT_TEAM);
+    const envMem = cleanEnvValue(this.env.SOLOMON_MEMORY);
     if (envAuto) envFallback.auto_mode = envAuto;
     if (envLang) envFallback.language = envLang;
     if (envTeam) envFallback.default_team = envTeam;
+    if (envMem !== undefined) {
+      envFallback.memory_enabled = !["false", "0", "off", "no"].includes(envMem.toLowerCase());
+    }
 
     return normalizeSettings({ ...envFallback, ...saved });
   }
@@ -165,6 +171,22 @@ export class SolomonStore {
     const filePath = path.join(this.runsDir, `${run.run_id}.json`);
     fs.writeFileSync(filePath, JSON.stringify(run, null, 2) + "\n", "utf8");
     this.pruneOldRuns();
+    try {
+      return fs.statSync(filePath).mtimeMs;
+    } catch {
+      return Date.now();
+    }
+  }
+
+  getRunSnapshotMtime(runId) {
+    const safeId = slugify(runId, "");
+    if (!safeId) return 0;
+    const filePath = path.join(this.runsDir, `${safeId}.json`);
+    try {
+      return fs.statSync(filePath).mtimeMs;
+    } catch {
+      return 0;
+    }
   }
 
   loadRunSnapshot(runId) {

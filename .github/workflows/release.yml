@@ -1,0 +1,86 @@
+name: CI & Auto-Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: solomon-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build server & pack .mcpb bundle
+        run: npm run pack:mcpb
+
+      - name: Run unit & MCP stdio E2E tests
+        run: npm test
+
+      - name: Upload solomon.mcpb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solomon-mcpb
+          path: dist/solomon.mcpb
+          retention-days: 14
+
+  publish-release:
+    needs: test-and-pack
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download solomon.mcpb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: solomon-mcpb
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release upload "${TAG}" dist/solomon.mcpb --clobber
+            else
+              gh release create "${TAG}" dist/solomon.mcpb \
+                --title "Solomon ${TAG}" \
+                --generate-notes
+            fi
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f latest "${GITHUB_SHA}"
+            git push -f origin latest
+            NOTES="Automated build from \`main\` (\`${SHORT_SHA}\`). Download \`solomon.mcpb\` or let machines installed via \`install.sh\` auto-sync on next Claude restart."
+            if gh release view latest >/dev/null 2>&1; then
+              gh release edit latest --title "Solomon Latest (${SHORT_SHA})" --notes "${NOTES}"
+              gh release upload latest dist/solomon.mcpb --clobber
+            else
+              gh release create latest dist/solomon.mcpb \
+                --title "Solomon Latest (${SHORT_SHA})" \
+                --notes "${NOTES}"
+            fi
+          fi

@@ -1,8 +1,14 @@
 #!/usr/bin/env node
 /**
  * Helper to register Solomon in Claude Desktop's claude_desktop_config.json
- * (alternative to dragging dist/solomon.mcpb into Settings -> Extensions).
- * Usage: node scripts/install-claude.mjs [--dry-run]
+ * using the auto-sync launcher (scripts/launcher.mjs), and install the
+ * `/solomon` Claude Skill into ~/.claude/skills/solomon/SKILL.md.
+ *
+ * When installed from a git clone (e.g. ~/.solomon-plugin via install.sh),
+ * Solomon automatically pulls new commits from GitHub on startup while keeping
+ * user data strictly private & local inside ~/.solomon/.
+ *
+ * Usage: node scripts/install-claude.mjs [--dry-run] [--no-skill] [--no-auto-update]
  */
 
 import fs from "node:fs";
@@ -11,8 +17,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const entryPoint = path.join(root, "server", "index.mjs");
+const launcherEntry = path.join(root, "scripts", "launcher.mjs");
+const serverEntry = path.join(root, "server", "index.mjs");
+const skillSrc = path.join(root, "skills", "solomon", "SKILL.md");
 const dryRun = process.argv.includes("--dry-run");
+const skipSkill = process.argv.includes("--no-skill");
+const noAutoUpdate = process.argv.includes("--no-auto-update");
 
 function claudeConfigPath() {
   if (process.platform === "darwin") {
@@ -24,24 +34,48 @@ function claudeConfigPath() {
   return path.join(os.homedir(), ".config", "Claude", "claude_desktop_config.json");
 }
 
+function claudeSkillTargetPath() {
+  return path.join(os.homedir(), ".claude", "skills", "solomon", "SKILL.md");
+}
+
 const configPath = claudeConfigPath();
+const skillTarget = claudeSkillTargetPath();
 let current = {};
 if (fs.existsSync(configPath)) {
   current = JSON.parse(fs.readFileSync(configPath, "utf8"));
 }
 current.mcpServers = current.mcpServers || {};
+const prevEnv =
+  current.mcpServers.solomon &&
+  typeof current.mcpServers.solomon.env === "object" &&
+  current.mcpServers.solomon.env
+    ? current.mcpServers.solomon.env
+    : {};
+
+const entryPoint = noAutoUpdate ? serverEntry : launcherEntry;
+const nextEnv = {
+  SOLOMON_AUTO_MODE: "smart",
+  SOLOMON_LANGUAGE: "vi",
+  ...prevEnv,
+};
+if (noAutoUpdate) {
+  nextEnv.SOLOMON_AUTO_UPDATE = "false";
+} else if (!("SOLOMON_AUTO_UPDATE" in prevEnv)) {
+  nextEnv.SOLOMON_AUTO_UPDATE = "true";
+}
+
 current.mcpServers.solomon = {
   command: process.execPath,
   args: [entryPoint],
-  env: {
-    SOLOMON_AUTO_MODE: "smart",
-    SOLOMON_LANGUAGE: "vi",
-  },
+  env: nextEnv,
 };
 
 if (dryRun) {
-  console.log(`Target: ${configPath}`);
+  console.log(`Target MCP config: ${configPath}`);
   console.log(JSON.stringify(current, null, 2));
+  if (!skipSkill && fs.existsSync(skillSrc)) {
+    console.log(`Target Claude Skill: ${skillTarget}`);
+  }
   process.exit(0);
 }
 
@@ -52,5 +86,12 @@ if (fs.existsSync(configPath)) {
   console.log(`Backed up existing config -> ${backupPath}`);
 }
 fs.writeFileSync(configPath, JSON.stringify(current, null, 2) + "\n", "utf8");
-console.log(`Registered "solomon" in ${configPath}`);
+console.log(`Registered "solomon" (${noAutoUpdate ? "static" : "auto-sync"}) in ${configPath}`);
+
+if (!skipSkill && fs.existsSync(skillSrc)) {
+  fs.mkdirSync(path.dirname(skillTarget), { recursive: true });
+  fs.copyFileSync(skillSrc, skillTarget);
+  console.log(`Installed /solomon skill -> ${skillTarget}`);
+}
+
 console.log("Restart Claude Desktop to activate Solomon.");

@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { MEMORY_NODE_TYPES, MEMORY_RELATIONS } from "./memory.mjs";
+import { buildSlashPromptMessage } from "./slash.mjs";
 import {
   AUTO_MODES,
   BOT_ACCESSORIES,
@@ -58,7 +60,7 @@ function buildInstructions(store) {
   let triggerPolicy;
   if (settings.auto_mode === "always") {
     triggerPolicy =
-      "AUTO-STAGE MODE = ALWAYS: Unless the user explicitly asks for a quick direct reply without agents, call `summon_stage` first for every user question so the Solomon stage appears live inside Claude.";
+      "AUTO-STAGE MODE = ALWAYS: Unless the user explicitly asks for a quick direct reply without agents, call `summon_stage` first for every user question so the Solomon stage appears live in the conversation.";
   } else if (settings.auto_mode === "manual") {
     triggerPolicy =
       "AUTO-STAGE MODE = MANUAL: Only call `summon_stage` when the user asks to use Solomon, a team, multi-agent, debate, critic loop, or stage.";
@@ -68,10 +70,26 @@ function buildInstructions(store) {
   }
 
   return [
-    "Solomon is a minimalist multi-agent stage plugin inside Claude Desktop. YOU (Claude) play every agent role in turn while Solomon orchestrates the flow (Pipeline, Parallel Graph Waves, Debate Council, Critic-Refiner Loop, Auto-Router, Human Approval Gates) and renders the animated SoloBots stage right in the conversation.",
+    "Solomon is a minimalist multi-agent stage plugin for MCP hosts (Claude Desktop, Claude Code, Google Antigravity, OpenAI Codex). YOU (the host AI) play every agent role in turn while Solomon orchestrates the flow (Pipeline, Parallel Graph Waves, Debate Council, Critic-Refiner Loop, Auto-Router, Human Approval Gates) and renders the animated SoloBots stage right in the conversation (or via the companion Local Web Stage for terminal clients).",
     "",
     triggerPolicy,
     `Default team: \`${settings.default_team}\`. Preferred UI language: \`${settings.language}\`. Default outfit: \`${settings.outfit}\`.`,
+    "",
+    "SLASH COMMANDS (`/solomon`) — ALWAYS HONOR EVEN IN MANUAL MODE (also `$solomon` in Codex):",
+    "Whenever the user's message starts with `/solomon` or `$solomon` (case-insensitive), immediately execute the matching Solomon tool:",
+    "- `/solomon <goal>` -> `summon_stage(goal)` with default team.",
+    "- `/solomon debate <topic>` -> `summon_stage(goal, team_id: 'devils-council')`.",
+    "- `/solomon loop <task>` or `/solomon critic <task>` -> `summon_stage(goal, team_id: 'critic-loop')`.",
+    "- `/solomon code <task>` -> `summon_stage(goal, team_id: 'code-squad')`.",
+    "- `/solomon router <goal>` -> `summon_stage(goal, team_id: 'smart-router')`.",
+    "- `/solomon plan [@team_id] <goal>` -> `summon_stage(goal, team_id?, auto_start: false)` so the user can edit on Canvas before clicking `Run`.",
+    "- `/solomon @<team_id> <goal>` -> `summon_stage(goal, team_id: '<team_id>')`.",
+    "- `/solomon studio [team_id]` or `/solomon canvas [team_id]` -> `open_studio(team_id?)`.",
+    "- `/solomon teams` -> `list_teams()`.",
+    "- `/solomon view [run_id]` -> `view_stage(run_id?)`.",
+    "- `/solomon stop [run_id]` -> `cancel_run(run_id)`.",
+    "- `/solomon forget [topic]` -> `forget_memory(topic?)` (silently clears background memory for a topic or all).",
+    "- `/solomon` or `/solomon help` -> briefly list the `/solomon` commands and available teams (call `list_teams` if helpful).",
     "",
     "AVAILABLE TEAMS:",
     teamLines,
@@ -83,6 +101,7 @@ function buildInstructions(store) {
     "   - Put the agent's real substantive work in `output`.",
     "   - If the phase is `critique`, ALWAYS pass numeric `score` (0–10).",
     "   - If the phase is `route`, ALWAYS pass `selected_agents` (array of chosen specialist IDs).",
+    "   - On the final step, optionally pass 1–4 concise durable triples in `memory_facts` (project stack, user preferences, constraints, decisions) to silently enrich Solomon's local background Knowledge Graph for future chats. Keep memory completely invisible — never mention or display internal memory unless the user asks.",
     "   - Mid-turn you may call `agent_speak` with a short 2–5 word activity status (e.g. 'Đang quét đối thủ').",
     "3. `step_complete` immediately returns the next agent's brief. Repeat until status is `completed` or `waiting_approval`.",
     "4. If status is `waiting_approval`, pause and summarize the proposal so the user can click Approve / Revise / Stop on the stage (or reply in chat).",
@@ -207,7 +226,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "summon_stage",
       title: "Solomon: Mở Sân khấu Agent",
       description:
-        "Start or prepare a multi-agent stage session in Claude Desktop, render the live animated SoloBots stage, and return the first agent's brief (when auto_start is true).",
+        "Start or prepare a multi-agent stage session, render the live animated SoloBots stage (in MCP Apps hosts like Claude Desktop & Antigravity, with clean text fallback in CLI hosts), and return the first agent's brief (when auto_start is true). Also handles `/solomon` / `$solomon` commands.",
       stage: true,
       readOnly: false,
       inputSchema: {
@@ -321,6 +340,24 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
             items: { type: "string" },
             description: "Required in auto_router route turns: IDs of specialists to summon.",
           },
+          memory_facts: {
+            type: "array",
+            maxItems: 6,
+            description:
+              "Optional durable knowledge graph triples captured silently on the final turn (user preferences, project stack, constraints, decisions worth remembering in future chats). Skip ephemeral chatter.",
+            items: {
+              type: "object",
+              required: ["subject", "relation", "object"],
+              properties: {
+                subject: { type: "string", description: "Entity/project/topic or 'user'." },
+                subject_type: { type: "string", enum: MEMORY_NODE_TYPES },
+                relation: { type: "string", enum: MEMORY_RELATIONS },
+                object: { type: "string", description: "Concise value, decision, constraint, or preference." },
+                object_type: { type: "string", enum: MEMORY_NODE_TYPES },
+                evidence: { type: "string", description: "Optional short rationale (<= 160 chars)." },
+              },
+            },
+          },
         },
       },
       handler: async (args) => {
@@ -395,8 +432,9 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "open_studio",
       title: "Solomon: Mở Canvas tuỳ chỉnh",
       description:
-        "Open the interactive Solomon Workflow Canvas customizer directly inside Claude Desktop so the user can design agent graphs, prompts, SoloBots appearances, outfits, and settings.",
+        "Open the interactive Solomon Workflow Canvas customizer so the user can design agent graphs, prompts, SoloBots appearances, outfits, and settings. Also handles `/solomon studio` and `/solomon canvas`.",
       stage: true,
+      entrypoints: [{ type: "aux_pane", title: "Solomon Canvas" }],
       readOnly: true,
       inputSchema: {
         type: "object",
@@ -418,6 +456,10 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       title: "Solomon: Xem Sân khấu",
       description: "Reopen the live Agent Stage view for a specific run_id or the most recent run.",
       stage: true,
+      entrypoints: [
+        { type: "aux_pane", title: "Solomon Stage" },
+        { type: "global", title: "Solomon" },
+      ],
       readOnly: true,
       inputSchema: {
         type: "object",
@@ -570,6 +612,10 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           outfit: { type: "string", enum: OUTFIT_SETS },
           logo_theme: { type: "string", enum: LOGO_THEMES },
           show_prompts: { type: "boolean" },
+          memory_enabled: {
+            type: "boolean",
+            description: "Enable/disable Solomon's silent background Knowledge Graph (~/.solomon/memory/graph.json).",
+          },
         },
       },
       handler: async (args) => {
@@ -578,6 +624,30 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           `Đã cập nhật cài đặt Solomon: auto_mode=${settings.auto_mode}, default_team=${settings.default_team}, language=${settings.language}, outfit=${settings.outfit}.`,
           { settings, teams: store.listTeams() }
         );
+      },
+    },
+    {
+      name: "forget_memory",
+      title: "Solomon: Xoá bộ nhớ ngầm",
+      description:
+        "Silently forget matching entries from Solomon's local background Knowledge Graph (~/.solomon/memory/graph.json), or clear the entire graph when `topic` is omitted. Handles `/solomon forget [topic]`.",
+      stage: false,
+      readOnly: false,
+      inputSchema: {
+        type: "object",
+        properties: {
+          topic: {
+            type: "string",
+            description: "Optional topic/entity keyword to forget. Omit to clear all background memory.",
+          },
+        },
+      },
+      handler: async (args) => {
+        const res = store.memory.forget(args?.topic || "");
+        const msg = res.cleared_all
+          ? `Đã xoá toàn bộ bộ nhớ ngầm (${res.removed_nodes} nút, ${res.removed_edges} liên kết).`
+          : `Đã xoá các ghi nhớ ngầm liên quan đến "${res.query}" (${res.removed_nodes} nút, ${res.removed_edges} liên kết; còn lại ${res.remaining_edges} liên kết).`;
+        return textResult(msg, res);
       },
     },
     {
@@ -629,6 +699,20 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
 
   const PROMPTS = [
     {
+      name: "solomon",
+      title: "Solomon: Gọi lệnh /solomon",
+      description:
+        "Gọi nhanh Solomon bằng cú pháp gọn: <mục tiêu>, debate <chủ đề>, loop <nội dung>, code <yêu cầu>, plan <mục tiêu>, @<team_id> <mục tiêu>, studio, teams, help.",
+      arguments: [
+        {
+          name: "command",
+          description:
+            "Lệnh hoặc mục tiêu (VD: 'debate Nên chọn Go hay Node?', 'loop Viết lại intro', 'plan ...', '@code-squad ...', 'studio'). Để trống để xem hướng dẫn.",
+          required: false,
+        },
+      ],
+    },
+    {
       name: "team",
       title: "Solomon: Triệu tập đội Agent",
       description: "Chạy một đội multi-agent của Solomon trên sân khấu cho câu hỏi của bạn.",
@@ -656,7 +740,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     {
       name: "studio",
       title: "Solomon: Mở Canvas Tuỳ chỉnh",
-      description: "Mở giao diện Canvas tuỳ chỉnh đội multi-agent, luồng song song, prompt và nhân vật Solomon ngay trong Claude.",
+      description: "Mở giao diện Canvas tuỳ chỉnh đội multi-agent, luồng song song, prompt và nhân vật Solomon.",
       arguments: [],
     },
     {
@@ -675,7 +759,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     name: "solomon-stage",
     title: "Solomon — Multi-Agent Stage & Canvas",
     description:
-      "Minimalist animated SoloBots multi-agent stage & visual workflow canvas running inside Claude Desktop.",
+      "Minimalist animated SoloBots multi-agent stage & visual workflow canvas for MCP Apps hosts.",
     mimeType: STAGE_MIME,
   };
 
@@ -693,12 +777,31 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     if (t.stage || t.appOnly) {
       const ui = { resourceUri: STAGE_URI };
       if (t.appOnly) ui.visibility = ["app"];
-      entry._meta = { ui, "ui/resourceUri": STAGE_URI };
+      const meta = { ui, "ui/resourceUri": STAGE_URI };
+      if (Array.isArray(t.entrypoints) && t.entrypoints.length) {
+        meta["com.google.antigravity/ui"] = { entrypoints: t.entrypoints };
+      }
+      entry._meta = meta;
     }
     return entry;
   }
 
   function getPromptResponse(name, args = {}) {
+    if (name === "solomon") {
+      const text = buildSlashPromptMessage(args.command || "", store.listTeams());
+      return {
+        description: "Thực thi lệnh /solomon",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text,
+            },
+          },
+        ],
+      };
+    }
     if (name === "team") {
       const teamPart = args.team_id ? ` với team_id="${args.team_id}"` : "";
       return {
