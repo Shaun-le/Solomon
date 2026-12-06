@@ -14,6 +14,35 @@ import { StageEngine } from "../src/engine.mjs";
 import { SolomonStore } from "../src/store.mjs";
 import { runVerifiers } from "../src/verifier.mjs";
 
+const EVAL_CRITIC_LOOP = {
+  mode: "critic_loop",
+  loop: { max_rounds: 3, target_score: 8.5 },
+  rubric: [
+    { id: "accuracy", label: "Accuracy", weight: 0.35, min: 7.5 },
+    { id: "completeness", label: "Completeness", weight: 0.25, min: 7.0 },
+    { id: "edge_cases", label: "Edge cases", weight: 0.2, min: 6.5 },
+    { id: "clarity", label: "Clarity", weight: 0.2, min: 7.0 },
+  ],
+  custom_agents: [
+    { id: "writer", name: "Writer", role: "Writer", prompt: "Draft and refine." },
+    { id: "judge", name: "Judge", role: "Judge", is_critic: true, prompt: "Score strictly." },
+  ],
+};
+
+const EVAL_CODE_SQUAD = [
+  { id: "architect", name: "Architect", role: "Architect", approval_after: true, prompt: "Design." },
+  { id: "builder", name: "Builder", role: "Builder", verify_after: ["code_syntax"], prompt: "Implement." },
+  { id: "reviewer", name: "Reviewer", role: "Reviewer", prompt: "Review." },
+];
+
+const EVAL_EXPLORE_PRUNE = [
+  { id: "minimalist", name: "Minimalist", role: "Explorer", prompt: "Minimal approach." },
+  { id: "architect-ideal", name: "Scalable", role: "Explorer", prompt: "Scalable approach." },
+  { id: "contrarian", name: "Contrarian", role: "Explorer", prompt: "First-principles approach." },
+  { id: "judge", name: "Judge", role: "Pairwise Judge", is_judge: true, prompt: "Compare pairs." },
+  { id: "synthesizer", name: "Synthesizer", role: "Crossover", is_synthesizer: true, prompt: "Synthesize." },
+];
+
 const scenarios = [
   {
     id: "P1-context-isolation",
@@ -45,7 +74,7 @@ const scenarios = [
     id: "P2-anti-sycophancy",
     name: "Chặn tự chấm >= 9.0 vòng 1 không có checked_points",
     run: (engine) => {
-      const s0 = engine.startRun({ goal: "Viết spec", team_id: "critic-loop" });
+      const s0 = engine.startRun({ goal: "Viết spec", ...EVAL_CRITIC_LOOP });
       engine.completeStep({ run_id: s0.run.run_id, agent_id: "writer", speech: "Xong", output: "Draft 1" });
       try {
         engine.completeStep({
@@ -65,7 +94,7 @@ const scenarios = [
     id: "P2-blocker-veto",
     name: "Phủ quyết khi còn lỗi blocker dù điểm trung bình cao",
     run: (engine) => {
-      const s0 = engine.startRun({ goal: "Thiết kế auth", team_id: "critic-loop" });
+      const s0 = engine.startRun({ goal: "Thiết kế auth", ...EVAL_CRITIC_LOOP });
       engine.completeStep({ run_id: s0.run.run_id, agent_id: "writer", speech: "Xong", output: "JWT none alg" });
       const res = engine.completeStep({
         run_id: s0.run.run_id,
@@ -94,7 +123,7 @@ const scenarios = [
     id: "P3-code-syntax-autoretry",
     name: "Tự chặn code JS lỗi cú pháp và trả lại cho Lập trình viên sửa",
     run: (engine) => {
-      const s0 = engine.startRun({ goal: "Viết parser", team_id: "code-squad" });
+      const s0 = engine.startRun({ goal: "Viết parser", custom_agents: EVAL_CODE_SQUAD });
       engine.completeStep({ run_id: s0.run.run_id, agent_id: "architect", speech: "Xong", output: "Spec" });
       engine.approveGate(s0.run.run_id, "approve");
       const res = engine.completeStep({
@@ -110,7 +139,11 @@ const scenarios = [
     id: "P3-explore-prune-tournament",
     name: "Đấu cặp Copeland trong explore_prune chọn đúng ứng viên dẫn đầu",
     run: (engine) => {
-      const s0 = engine.startRun({ goal: "Chọn kiến trúc sync", team_id: "deep-explore" });
+      const s0 = engine.startRun({
+        goal: "Chọn kiến trúc sync",
+        mode: "explore_prune",
+        custom_agents: EVAL_EXPLORE_PRUNE,
+      });
       const id = s0.run.run_id;
       engine.completeStep({ run_id: id, agent_id: "minimalist", speech: "Xong", output: "Polling" });
       engine.completeStep({ run_id: id, agent_id: "architect-ideal", speech: "Xong", output: "CRDT" });

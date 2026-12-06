@@ -28,7 +28,8 @@ export const ANTIGRAVITY_RULES_MD = `# Solomon Multi-Agent Stage
 
 When the \`solomon_stage\` MCP server is connected, honor these behaviors cleanly:
 
-- **Slash commands (\`/solomon\`)**: Whenever the user starts a message with \`/solomon\` (case-insensitive), immediately route it to the matching Solomon MCP tool (\`summon_stage\`, \`open_studio\`, \`view_stage\`, \`list_teams\`, \`cancel_run\`, or \`forget_memory\`) even if \`auto_mode\` is \`manual\`.
+- **Slash commands (\`/solomon\`)**: Whenever the user starts a message with \`/solomon\` (case-insensitive), immediately route it to the matching Solomon MCP tool (\`summon_stage\`, \`save_team\`, \`open_studio\`, \`view_stage\`, \`list_teams\`, \`cancel_run\`, or \`forget_memory\`) even if \`auto_mode\` is \`manual\`.
+- **Zero pre-installed workflows (chat-first)**: Solomon ships with no built-in workflows. When the user asks to create or install a workflow in chat, design tailored agents and save them with \`save_team\`. When running \`summon_stage\` before any workflow is installed, compose 2–5 tailored \`custom_agents\` on the fly so the stage runs immediately, then briefly offer to save the squad via \`save_team\` afterward.
 - **Smart auto-stage**: Follow the active \`auto_mode\` configured in Solomon (\`smart\` by default). In \`smart\` mode, use \`summon_stage\` for complex multi-perspective analysis, architecture debates, planning, writing/critique loops, or design reviews; skip Solomon for trivial greetings, quick lookups, or simple single-step file edits.
 - **Clean stage updates**: When stepping through agents via \`step_complete\`, keep \`speech\` to a brief 2–5 word activity phrase and put the full substantive work in \`output\`.
 - **Silent memory**: Do not announce or dump Solomon's background Knowledge Graph unless the user explicitly asks or invokes \`/solomon forget\`.
@@ -40,10 +41,11 @@ Minimalist animated multi-agent stage and visual workflow canvas inside Google A
 
 ## Quick Commands
 
-- \`/solomon <goal>\` — run the default squad on your task
-- \`/solomon debate <topic>\` — run the 4-agent Debate Council (\`devils-council\`)
-- \`/solomon loop <task>\` — run the Critic–Refiner loop (\`critic-loop\`)
-- \`/solomon code <task>\` — run the Engineering & Review squad (\`code-squad\`)
+- \`/solomon create <description>\` — design and install a custom multi-agent workflow via chat
+- \`/solomon <goal>\` — run your default workflow (or an instant ad-hoc squad if none are installed yet)
+- \`/solomon debate <topic>\` — run a multi-perspective Debate Council (\`debate\` mode)
+- \`/solomon loop <task>\` — run a scored Critic–Refiner loop (\`critic_loop\` mode)
+- \`/solomon explore <goal>\` — run Explore-Prune divergence, pairwise judging & crossover
 - \`/solomon plan <goal>\` — open ready stage so you can customize in Canvas before clicking \`Run\`
 - \`/solomon studio\` — open the visual Workflow Canvas customizer
 
@@ -69,8 +71,8 @@ export function buildAntigravityPluginManifest(version = "2.0.0") {
     repository: "https://github.com/Shaun-le/Solomon",
     logo: "assets/icon.png",
     suggestedPrompts: [
+      "/solomon create A 3-agent code review workflow with Architect, Security Reviewer, and QA",
       "/solomon debate Should we build a monolith or microservices first?",
-      "/solomon code Review our architecture and propose concrete improvements",
       "/solomon studio",
     ],
   };
@@ -115,7 +117,7 @@ export function installAntigravityPlugin({
   const entryPoint = noAutoUpdate ? serverEntry : launcherEntry;
   const nextEnv = {
     SOLOMON_AUTO_MODE: "smart",
-    SOLOMON_LANGUAGE: "vi",
+    SOLOMON_LANGUAGE: "en",
     ...prevEnv,
   };
   if (noAutoUpdate) {

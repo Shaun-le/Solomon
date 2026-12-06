@@ -8,6 +8,18 @@
   "bin": {
     "solomon": "src/index.mjs"
   },
+  "files": [
+    "src/",
+    "scripts/",
+    "skills/",
+    ".codex-plugin/",
+    ".mcp.json",
+    "manifest.json",
+    "icon.png",
+    "README.md",
+    "README.vi.md",
+    "LICENSE"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/Shaun-le/Solomon.git"

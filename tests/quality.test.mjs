@@ -18,6 +18,41 @@ function makeHarness() {
   return { dir, store, engine, proto };
 }
 
+const TEST_TRIO = [
+  { id: "analyst", name: "Phân tích", role: "Analyst", prompt: "Phân tích bài toán." },
+  { id: "critic", name: "Phản biện", role: "Critic", prompt: "Phản biện lỗ hổng và giả định." },
+  { id: "synthesizer", name: "Tổng hợp", role: "Synthesizer", prompt: "Tổng hợp phương án cuối." },
+];
+
+const TEST_CRITIC_LOOP = {
+  mode: "critic_loop",
+  loop: { max_rounds: 3, target_score: 8.5 },
+  rubric: [
+    { id: "accuracy", label: "Độ chính xác", weight: 0.35, min: 7.5 },
+    { id: "completeness", label: "Độ đầy đủ", weight: 0.25, min: 7.0 },
+    { id: "edge_cases", label: "Trường hợp biên", weight: 0.2, min: 6.5 },
+    { id: "clarity", label: "Rõ ràng", weight: 0.2, min: 7.0 },
+  ],
+  custom_agents: [
+    { id: "writer", name: "Tác giả", role: "Writer", prompt: "Viết và sửa bản thảo." },
+    { id: "judge", name: "Giám khảo", role: "Judge", is_critic: true, prompt: "Chấm điểm theo rubric." },
+  ],
+};
+
+const TEST_CODE_SQUAD = [
+  { id: "architect", name: "Kiến trúc sư", role: "Architect", approval_after: true, prompt: "Thiết kế kiến trúc." },
+  { id: "builder", name: "Lập trình viên", role: "Builder", verify_after: ["code_syntax"], prompt: "Triển khai code." },
+  { id: "reviewer", name: "QA & Bảo mật", role: "Reviewer", prompt: "Soi lỗi và bảo mật." },
+];
+
+const TEST_EXPLORE_PRUNE = [
+  { id: "minimalist", name: "Tối giản", role: "Zero-Bloat Explorer", prompt: "Đề xuất phương án tối giản." },
+  { id: "architect-ideal", name: "Bền vững", role: "Scalable Designer", prompt: "Đề xuất phương án mở rộng." },
+  { id: "contrarian", name: "Đảo ngược", role: "First-Principles Explorer", prompt: "Lật ngược giả định đề bài." },
+  { id: "judge", name: "Trọng tài", role: "Pairwise Evaluator", is_judge: true, prompt: "So sánh đấu cặp từng đôi." },
+  { id: "synthesizer", name: "Lai ghép", role: "Crossover Synthesizer", is_synthesizer: true, prompt: "Lai ghép phương án dẫn đầu và á quân." },
+];
+
 // ============================================================================
 // P1: Context Isolation (DAG Graph, Blind Debate, Critic Loop Window)
 // ============================================================================
@@ -189,7 +224,7 @@ test("P1/P3: MemoryGraph isolates project scopes, uses IDF ranking, and promotes
       { problem: "Hay bỏ sót kiểm tra đầu vào rỗng", severity: "blocker" },
       { scope: "global", forcePromote: true }
     );
-    const runStart = engine.startRun({ goal: "Viết hàm xử lý đơn hàng", team_id: "quick-trio" });
+    const runStart = engine.startRun({ goal: "Viết hàm xử lý đơn hàng", custom_agents: TEST_TRIO });
     // Analyst (step 1) is NOT a critic -> no quality checklist
     assert.doesNotMatch(runStart.brief.instructions, /CHECKLIST PHÒNG LỖI LẶP LẠI/);
 
@@ -225,7 +260,7 @@ test("P1/P3: MemoryGraph isolates project scopes, uses IDF ranking, and promotes
       status: "completed",
       goal: "Hôm nay thời tiết ngoài trời ở Sài Gòn có đẹp không nhỉ?",
       final_output: "Xin chào bạn nhé, hôm nay trời khá mát mẻ và dễ chịu vào buổi sáng, hy vọng bạn có một ngày thật nhiều năng lượng.",
-      team: { id: "quick-trio", name: "Quick Trio" },
+      team: { id: "my-trio", name: "My Trio" },
     });
     assert.equal(chatterRes.added, 0);
   } finally {
@@ -240,7 +275,7 @@ test("P1/P3: MemoryGraph isolates project scopes, uses IDF ranking, and promotes
 test("P2: critic_loop enforces server-computed rubric, anti-sycophancy, blocker veto, issue resolution, and anti-regression", () => {
   const { dir, engine } = makeHarness();
   try {
-    const start = engine.startRun({ goal: "Viết RFC thiết kế rate limiter", team_id: "critic-loop" });
+    const start = engine.startRun({ goal: "Viết RFC thiết kế rate limiter", ...TEST_CRITIC_LOOP });
     const runId = start.run.run_id;
 
     // Round 1 Draft
@@ -372,7 +407,7 @@ test("P2: critic_loop enforces server-computed rubric, anti-sycophancy, blocker 
 test("P2: Claim Ledger routes high-risk assumptions to Critic attack queue and falsified verdicts to Synthesizer", () => {
   const { dir, engine } = makeHarness();
   try {
-    const start = engine.startRun({ goal: "Ước lượng chi phí hạ tầng AI", team_id: "quick-trio" });
+    const start = engine.startRun({ goal: "Ước lượng chi phí hạ tầng AI", custom_agents: TEST_TRIO });
     const runId = start.run.run_id;
 
     const afterAnalyst = engine.completeStep({
@@ -522,10 +557,10 @@ test("P3: Deterministic verifiers catch arithmetic, syntax, constraint, groundin
   }
 });
 
-test("P3: StageEngine auto-retries agent when attached deterministic verifier fails (code-squad builder)", () => {
+test("P3: StageEngine auto-retries agent when attached deterministic verifier fails (builder code_syntax)", () => {
   const { dir, engine } = makeHarness();
   try {
-    const start = engine.startRun({ goal: "Viết hàm parse CSV", team_id: "code-squad" });
+    const start = engine.startRun({ goal: "Viết hàm parse CSV", custom_agents: TEST_CODE_SQUAD });
     const runId = start.run.run_id;
 
     // Approve architect
@@ -574,7 +609,11 @@ test("P3: explore_prune runs blind parallel divergence, Copeland pairwise judge,
     ]);
     assert.equal(cyclic.has_cycle, true);
 
-    const start = engine.startRun({ goal: "Thiết kế bộ nhớ đệm phân tán", team_id: "deep-explore" });
+    const start = engine.startRun({
+      goal: "Thiết kế bộ nhớ đệm phân tán",
+      mode: "explore_prune",
+      custom_agents: TEST_EXPLORE_PRUNE,
+    });
     const runId = start.run.run_id;
 
     // Wave 0: all 3 explorers run in parallel and are blind to each other
@@ -649,7 +688,7 @@ test("P3: Pre-Flight Ambiguity Gate pauses on high ambiguity and injects user cl
   try {
     const start = engine.startRun({
       goal: "Thiết kế hệ thống thanh toán",
-      team_id: "quick-trio",
+      custom_agents: TEST_TRIO,
       preflight: true,
     });
     const runId = start.run.run_id;

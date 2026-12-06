@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MemoryGraph } from "./memory.mjs";
-import { PRESET_TEAMS } from "./presets.mjs";
 import {
   cleanEnvValue,
   normalizeSettings,
@@ -14,7 +13,8 @@ const MAX_SAVED_RUNS = 30;
 
 /**
  * Local JSON store rooted at ~/.solomon (or SOLOMON_HOME env / custom dataDir).
- * Persists custom teams, preset overrides, settings, and recent run snapshots.
+ * Persists user-created workflows/teams, settings, and recent run snapshots.
+ * Ships with zero pre-installed workflows so users create their own via chat or Canvas.
  */
 export class SolomonStore {
   /**
@@ -75,23 +75,18 @@ export class SolomonStore {
   // --------------------------------------------------------------------- teams
 
   /**
-   * Return all teams: built-in presets (overridden if user customized one with same ID)
-   * plus all user-created teams.
+   * Return all user-installed workflows/teams saved in ~/.solomon/teams/.
+   * Starts empty by default until the user creates workflows via chat or Canvas.
    */
   listTeams() {
     this.ensureDirs();
     const byId = new Map();
-    for (const preset of PRESET_TEAMS) {
-      byId.set(preset.id, structuredClone(preset));
-    }
 
-    for (const file of fs.readdirSync(this.teamsDir)) {
+    for (const file of fs.readdirSync(this.teamsDir).sort()) {
       if (!file.endsWith(".json")) continue;
       try {
         const raw = JSON.parse(fs.readFileSync(path.join(this.teamsDir, file), "utf8"));
-        const isPreset = PRESET_TEAMS.some((p) => p.id === raw.id);
-        const team = normalizeTeam(raw, { builtin: isPreset });
-        team.customized = isPreset;
+        const team = normalizeTeam(raw, { builtin: false });
         byId.set(team.id, team);
       } catch {
         // Ignore corrupted user JSON rather than crashing the MCP server
@@ -109,20 +104,24 @@ export class SolomonStore {
 
   saveTeam(rawTeam) {
     this.ensureDirs();
-    const isPreset = PRESET_TEAMS.some((p) => p.id === slugify(rawTeam?.id || rawTeam?.name || ""));
     const team = normalizeTeam(
       { ...rawTeam, updated_at: new Date().toISOString() },
-      { builtin: isPreset }
+      { builtin: false }
     );
     const filePath = path.join(this.teamsDir, `${team.id}.json`);
     fs.writeFileSync(filePath, JSON.stringify(team, null, 2) + "\n", "utf8");
-    if (isPreset) team.customized = true;
+
+    // Automatically set as default when the user has no valid default workflow yet
+    const settings = this.getSettings();
+    if (!settings.default_team || !this.getTeam(settings.default_team)) {
+      this.saveSettings({ default_team: team.id });
+    }
     return team;
   }
 
   duplicateTeam(sourceId, newName) {
     const src = this.getTeam(sourceId);
-    if (!src) throw new Error(`Không tìm thấy đội "${sourceId}".`);
+    if (!src) throw new Error(`Workflow "${sourceId}" not found.`);
     const existing = new Set(this.listTeams().map((t) => t.id));
     const baseName = (newName && String(newName).trim()) || `${src.name} (Copy)`;
     let candidate = slugify(baseName, `${src.id}-copy`);
@@ -139,29 +138,23 @@ export class SolomonStore {
   }
 
   /**
-   * Delete a custom team, or reset a customized preset back to factory default.
+   * Delete a saved user workflow/team.
    */
   deleteTeam(teamId) {
     const id = slugify(teamId, "");
     const filePath = path.join(this.teamsDir, `${id}.json`);
-    const isPreset = PRESET_TEAMS.some((p) => p.id === id);
 
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
-      if (isPreset) {
-        return { action: "reset_preset", id };
-      }
-      // If deleted team was default_team, fall back to quick-trio
+      // If deleted team was default_team, fall back to the next remaining team or ""
       const settings = this.getSettings();
       if (settings.default_team === id) {
-        this.saveSettings({ default_team: "quick-trio" });
+        const remaining = this.listTeams();
+        this.saveSettings({ default_team: remaining[0]?.id || "" });
       }
       return { action: "deleted", id };
     }
-    if (isPreset) {
-      throw new Error(`"${id}" là đội mẫu mặc định, không thể xoá (bạn có thể nhân bản hoặc chỉnh sửa).`);
-    }
-    throw new Error(`Không tìm thấy đội "${id}".`);
+    throw new Error(`Workflow "${id}" not found.`);
   }
 
   // ---------------------------------------------------------------------- runs

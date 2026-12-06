@@ -28,7 +28,7 @@ function copyMinimalRepo(dest) {
   fs.mkdirSync(path.join(dest, "src", "ui"), { recursive: true });
   fs.mkdirSync(path.join(dest, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(dest, "skills", "solomon"), { recursive: true });
-  for (const f of ["index.mjs", "protocol.mjs", "engine.mjs", "quality.mjs", "verifier.mjs", "store.mjs", "memory.mjs", "presets.mjs", "slash.mjs", "types.mjs", "web.mjs"]) {
+  for (const f of ["index.mjs", "protocol.mjs", "engine.mjs", "quality.mjs", "verifier.mjs", "store.mjs", "memory.mjs", "slash.mjs", "types.mjs", "web.mjs"]) {
     fs.copyFileSync(path.join(root, "src", f), path.join(dest, "src", f));
   }
   fs.copyFileSync(path.join(root, "src", "ui", "stage.html"), path.join(dest, "src", "ui", "stage.html"));

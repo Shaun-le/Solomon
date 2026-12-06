@@ -121,7 +121,7 @@ export function upsertCodexMcpConfig(
   const prevEnv = parseExistingSolomonEnv(existingToml);
   const mergedEnv = {
     SOLOMON_AUTO_MODE: "smart",
-    SOLOMON_LANGUAGE: "vi",
+    SOLOMON_LANGUAGE: "en",
     ...prevEnv,
     ...env,
   };

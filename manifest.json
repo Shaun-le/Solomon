@@ -35,15 +35,15 @@
     "language": {
       "type": "string",
       "title": "Interface Language",
-      "description": "Stage & Studio language: 'vi' (Tiếng Việt) or 'en' (English).",
-      "default": "vi",
+      "description": "Stage & Studio language: 'en' (English) or 'vi' (Tiếng Việt).",
+      "default": "en",
       "required": false
     },
     "default_team": {
       "type": "string",
-      "title": "Default Team ID",
-      "description": "Default team summoned in Auto-Stage mode (e.g. quick-trio, devils-council, critic-loop, code-squad, research-dive, or your custom team ID).",
-      "default": "quick-trio",
+      "title": "Default Workflow ID",
+      "description": "Optional default workflow ID (leave empty until you create your own workflows via chat or Canvas).",
+      "default": "",
       "required": false
     }
   },

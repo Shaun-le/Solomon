@@ -55,7 +55,7 @@ const prevEnv =
 const entryPoint = noAutoUpdate ? serverEntry : launcherEntry;
 const nextEnv = {
   SOLOMON_AUTO_MODE: "smart",
-  SOLOMON_LANGUAGE: "vi",
+  SOLOMON_LANGUAGE: "en",
   ...prevEnv,
 };
 if (noAutoUpdate) {

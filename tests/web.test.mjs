@@ -93,10 +93,20 @@ test("Local Web Stage handler serves UI, syncs live runs across processes, and e
     assert.equal(stage.status, 200);
     assert.match(stage.text, /ui\/initialize/);
 
-    // Simulate a separate Codex CLI MCP process starting a run
+    // Simulate a separate Codex CLI MCP process creating a workflow & starting a run
     const cliStore = new SolomonStore({ dataDir: dir });
+    cliStore.saveTeam({
+      id: "debate-council",
+      name: "Debate Council",
+      mode: "debate",
+      agents: [
+        { id: "pro", name: "Advocate", role: "Pro", prompt: "Argue for option A." },
+        { id: "con", name: "Skeptic", role: "Con", prompt: "Argue against option A." },
+        { id: "chair", name: "Chair", role: "Chair", is_synthesizer: true, prompt: "Synthesize." },
+      ],
+    });
     const cliEngine = new StageEngine(cliStore);
-    const { run } = cliEngine.startRun({ goal: "Evaluate Rust vs Go", team_id: "devils-council" });
+    const { run } = cliEngine.startRun({ goal: "Evaluate Rust vs Go", team_id: "debate-council" });
 
     // Web Stage RPC fetches live run state from disk
     const stateResp = await invokeHandler(handler, {
@@ -108,7 +118,7 @@ test("Local Web Stage handler serves UI, syncs live runs across processes, and e
     assert.equal(stateResp.status, 200);
     const stateJson = JSON.parse(stateResp.text);
     assert.equal(stateJson.structuredContent.run.run_id, run.run_id);
-    assert.equal(stateJson.structuredContent.run.team.id, "devils-council");
+    assert.equal(stateJson.structuredContent.run.team.id, "debate-council");
 
     // Security: disallowed tool rejected
     const forbiddenTool = await invokeHandler(handler, {

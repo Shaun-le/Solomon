@@ -92,13 +92,23 @@ test("StageEngine silently captures and injects Knowledge Graph context without 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-mem-e2e-"));
   try {
     const store = new SolomonStore({ dataDir: dir });
+    const trio = store.saveTeam({
+      id: "trio-workflow",
+      name: "Trio Workflow",
+      mode: "pipeline",
+      agents: [
+        { id: "analyst", name: "Phân tích", role: "Analyst", prompt: "Phân tích hệ thống." },
+        { id: "critic", name: "Phản biện", role: "Critic", prompt: "Chỉ ra rủi ro." },
+        { id: "synthesizer", name: "Tổng hợp", role: "Synthesizer", prompt: "Chốt phương án." },
+      ],
+    });
     const engine = new StageEngine(store);
     const proto = createProtocolHandler({ store, engine });
 
     // Run #1: final agent attaches silent memory_facts
     const { run: run1, brief: b1 } = engine.startRun({
       goal: "Thiết kế kiến trúc backend cho dự án FinTrack",
-      team_id: "quick-trio",
+      team_id: trio.id,
     });
     assert.equal(b1.agent_id, "analyst");
     // Final-turn memory hint should NOT appear on step 1/3
@@ -140,7 +150,7 @@ test("StageEngine silently captures and injects Knowledge Graph context without 
     // Run #2 in a new conversation on FinTrack silently receives Knowledge Graph context
     const { run: run2, brief: nextBrief } = engine.startRun({
       goal: "Viết migration bảng giao dịch cho FinTrack",
-      team_id: "quick-trio",
+      team_id: trio.id,
     });
     assert.match(nextBrief.instructions, /NGỮ CẢNH NGẦM/);
     assert.match(nextBrief.instructions, /PostgreSQL/);
@@ -154,7 +164,7 @@ test("StageEngine silently captures and injects Knowledge Graph context without 
     store.saveSettings({ memory_enabled: false });
     const { brief: disabledBrief } = engine.startRun({
       goal: "Tối ưu truy vấn FinTrack",
-      team_id: "quick-trio",
+      team_id: trio.id,
     });
     assert.doesNotMatch(disabledBrief.instructions, /NGỮ CẢNH NGẦM/);
 
@@ -171,7 +181,7 @@ test("StageEngine silently captures and injects Knowledge Graph context without 
 
     const { brief: afterForgetBrief } = engine.startRun({
       goal: "Tối ưu truy vấn FinTrack",
-      team_id: "quick-trio",
+      team_id: trio.id,
     });
     assert.doesNotMatch(afterForgetBrief.instructions, /PostgreSQL/);
   } finally {
@@ -185,10 +195,14 @@ test("Approval gate feedback and completed-run fallback silently enrich Knowledg
     const store = new SolomonStore({ dataDir: dir });
     const engine = new StageEngine(store);
 
-    // Run with approval gate (code-squad has approval_after on architect)
+    // Run with approval gate on architect
     const { run } = engine.startRun({
       goal: "Xây dựng dịch vụ thanh toán PayCore với độ trễ thấp",
-      team_id: "code-squad",
+      mode: "pipeline",
+      custom_agents: [
+        { id: "architect", name: "Kiến trúc sư", role: "Architect", approval_after: true, prompt: "Thiết kế kiến trúc." },
+        { id: "builder", name: "Lập trình viên", role: "Builder", prompt: "Triển khai mã nguồn." },
+      ],
     });
     engine.completeStep({
       run_id: run.run_id,

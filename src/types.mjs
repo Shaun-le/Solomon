@@ -459,9 +459,9 @@ export function normalizeSettings(raw = {}) {
     auto_mode: AUTO_MODES.includes(s.auto_mode) ? s.auto_mode : "smart",
     default_team:
       typeof s.default_team === "string" && s.default_team.trim()
-        ? slugify(s.default_team, "quick-trio")
-        : "quick-trio",
-    language: LANGUAGES.includes(s.language) ? s.language : "vi",
+        ? slugify(s.default_team, "")
+        : "",
+    language: LANGUAGES.includes(s.language) ? s.language : "en",
     stage_theme: STAGE_THEMES.includes(s.stage_theme) ? s.stage_theme : "minimal",
     outfit: OUTFIT_SETS.includes(s.outfit) ? s.outfit : "default",
     logo_theme: LOGO_THEMES.includes(s.logo_theme) ? s.logo_theme : "auto",

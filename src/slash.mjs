@@ -1,47 +1,51 @@
 import { slugify } from "./types.mjs";
 
 /**
- * Built-in subcommand aliases for `/solomon ...` chat invocations.
+ * Built-in orchestration mode aliases for `/solomon ...` chat invocations.
+ * Solomon ships with zero pre-installed workflows; mode shortcuts either use a
+ * matching user-installed workflow or spin up a tailored ad-hoc squad on the fly.
  */
-export const SLASH_TEAM_ALIASES = {
-  debate: "devils-council",
-  council: "devils-council",
-  "tranh-bien": "devils-council",
-  loop: "critic-loop",
-  critic: "critic-loop",
-  "cham-diem": "critic-loop",
-  code: "code-squad",
-  dev: "code-squad",
-  review: "code-squad",
-  router: "smart-router",
-  smart: "smart-router",
-  explore: "deep-explore",
-  "kham-pha": "deep-explore",
-  tot: "deep-explore",
-  trio: "quick-trio",
-  quick: "quick-trio",
+export const SLASH_MODE_ALIASES = {
+  debate: "debate",
+  council: "debate",
+  "tranh-bien": "debate",
+  loop: "critic_loop",
+  critic: "critic_loop",
+  "cham-diem": "critic_loop",
+  explore: "explore_prune",
+  "kham-pha": "explore_prune",
+  tot: "explore_prune",
+  router: "auto_router",
+  smart: "auto_router",
+  graph: "graph",
+  parallel: "graph",
+  pipeline: "pipeline",
 };
 
 /**
  * Parse a `/solomon ...` chat command or unified `solomon` MCP prompt input.
  *
  * Supported forms:
- * - `/solomon <goal>` -> summon default team
- * - `/solomon debate|loop|code|router <goal>` -> summon preset team
- * - `/solomon @<team_id> <goal>` -> summon specific preset or custom team
- * - `/solomon plan [@team_id|alias] <goal>` -> open stage in ready state (auto_start: false)
+ * - `/solomon <goal>` -> summon default workflow (or ad-hoc squad if none installed)
+ * - `/solomon create|new|setup|install [description]` -> design & install a workflow via chat
+ * - `/solomon debate|loop|explore|router|graph|pipeline <goal>` -> summon in that mode
+ * - `/solomon @<team_id> <goal>` -> summon specific user-installed workflow
+ * - `/solomon plan [@team_id|mode] <goal>` -> open stage in ready state (auto_start: false)
  * - `/solomon studio [team_id]` or `/solomon canvas [team_id]` -> open Workflow Canvas
- * - `/solomon teams` or `/solomon list` -> list available teams & settings
+ * - `/solomon teams` or `/solomon workflows` or `/solomon list` -> list installed workflows & settings
  * - `/solomon view [run_id]` -> reopen latest or specific stage run
  * - `/solomon stop [run_id]` -> stop active run
+ * - `/solomon memory [topic]` -> inspect background Knowledge Graph & Quality Rules
  * - `/solomon forget [topic]` -> forget background Knowledge Graph entries
  * - `/solomon help` or bare `/solomon` -> show command help
  *
  * @param {string} rawInput
  * @returns {{
- *   action: "summon" | "studio" | "teams" | "view" | "stop" | "forget" | "help",
+ *   action: "summon" | "create" | "studio" | "teams" | "view" | "stop" | "memory" | "forget" | "help",
  *   goal?: string,
  *   team_id?: string,
+ *   mode?: string,
+ *   description?: string,
  *   auto_start?: boolean,
  *   run_id?: string,
  *   topic?: string,
@@ -65,12 +69,16 @@ export function parseSolomonCommand(rawInput) {
     return { action: "help" };
   }
 
+  if (cmd === "create" || cmd === "new" || cmd === "setup" || cmd === "install" || cmd === "add") {
+    return rest ? { action: "create", description: rest } : { action: "create" };
+  }
+
   if (cmd === "studio" || cmd === "canvas" || cmd === "customize" || cmd === "edit") {
     const teamId = rest ? slugify(rest.replace(/^@/, ""), "") : undefined;
     return teamId ? { action: "studio", team_id: teamId } : { action: "studio" };
   }
 
-  if (cmd === "teams" || cmd === "list" || cmd === "squads") {
+  if (cmd === "teams" || cmd === "workflows" || cmd === "list" || cmd === "squads") {
     return { action: "teams" };
   }
 
@@ -94,31 +102,37 @@ export function parseSolomonCommand(rawInput) {
 
   if (cmd === "plan" || cmd === "ready" || cmd === "draft") {
     if (!rest) return { action: "studio" };
-    const inner = parseTeamTarget(rest);
+    const inner = parseTarget(rest);
     if (!inner.goal) {
-      return inner.team_id ? { action: "studio", team_id: inner.team_id } : { action: "studio" };
+      if (inner.team_id) return { action: "studio", team_id: inner.team_id };
+      if (inner.mode) return { action: "create", mode: inner.mode };
+      return { action: "studio" };
     }
     return {
       action: "summon",
       ...(inner.team_id ? { team_id: inner.team_id } : {}),
+      ...(inner.mode ? { mode: inner.mode } : {}),
       goal: inner.goal,
       auto_start: false,
     };
   }
 
-  const target = parseTeamTarget(text);
+  const target = parseTarget(text);
   if (!target.goal) {
-    return target.team_id ? { action: "studio", team_id: target.team_id } : { action: "help" };
+    if (target.team_id) return { action: "studio", team_id: target.team_id };
+    if (target.mode) return { action: "create", mode: target.mode };
+    return { action: "help" };
   }
   return {
     action: "summon",
     ...(target.team_id ? { team_id: target.team_id } : {}),
+    ...(target.mode ? { mode: target.mode } : {}),
     goal: target.goal,
     auto_start: true,
   };
 }
 
-function parseTeamTarget(input) {
+function parseTarget(input) {
   const clean = String(input || "").trim();
   if (!clean) return { goal: "" };
 
@@ -133,9 +147,9 @@ function parseTeamTarget(input) {
     }
   }
 
-  const aliasTeam = SLASH_TEAM_ALIASES[head.toLowerCase()];
-  if (aliasTeam) {
-    return { team_id: aliasTeam, goal: rest };
+  const mode = SLASH_MODE_ALIASES[head.toLowerCase()];
+  if (mode) {
+    return { mode, goal: rest };
   }
 
   return { goal: clean };
@@ -149,63 +163,95 @@ function parseTeamTarget(input) {
 export function buildSlashPromptMessage(rawInput, teams = []) {
   const parsed = parseSolomonCommand(rawInput);
 
+  if (parsed.action === "create") {
+    if (parsed.description) {
+      return [
+        "Design a tailored Solomon multi-agent workflow based on the user's description and install it immediately via `save_team` (2–8 agents with crisp role-specific prompts, the best orchestration `mode` among `pipeline`, `graph`, `debate`, `critic_loop`, `explore_prune`, `auto_router`, optional `rubric`/`verifiers`/`approval_after`/`graph`, and matching SoloBots visuals).",
+        `User description: ${parsed.description}`,
+        "After saving, briefly summarize the installed workflow and how to invoke it with `/solomon @<id> <goal>` or tweak it visually with `/solomon studio`.",
+      ].join("\n\n");
+    }
+    if (parsed.mode) {
+      return `The user wants to set up a Solomon workflow using \`mode="${parsed.mode}"\`. Briefly ask 1–2 quick questions about their domain/roles (or propose a concrete agent lineup right away) and save it with \`save_team\` once confirmed.`;
+    }
+    return "The user wants to create and install a new Solomon workflow via chat. Ask 1–2 concise questions about what tasks they want help with and which agent roles or orchestration mode they prefer, then design and save the workflow using `save_team`.";
+  }
+
   if (parsed.action === "studio") {
-    const teamHint = parsed.team_id ? ` với team_id="${parsed.team_id}"` : "";
-    return `Hãy gọi \`open_studio\`${teamHint} để mở Canvas tuỳ chỉnh đội multi-agent của Solomon ngay tại đây.`;
+    const teamHint = parsed.team_id ? ` with team_id="${parsed.team_id}"` : "";
+    return `Call \`open_studio\`${teamHint} to open the interactive Solomon Workflow Canvas.`;
   }
 
   if (parsed.action === "teams") {
-    return "Hãy gọi `list_teams` và trình bày gọn gàng danh sách các đội Solomon cùng cách gọi bằng `/solomon @<team_id> <mục tiêu>`.";
+    return "Call `list_teams` and show the user's installed workflows (or, if none are installed yet, explain that they can describe any workflow in chat to install it via `save_team`).";
   }
 
   if (parsed.action === "view") {
-    const runHint = parsed.run_id ? ` với run_id="${parsed.run_id}"` : "";
-    return `Hãy gọi \`view_stage\`${runHint} để mở lại sân khấu Solomon hiện tại.`;
+    const runHint = parsed.run_id ? ` with run_id="${parsed.run_id}"` : "";
+    return `Call \`view_stage\`${runHint} to reopen the current Solomon stage.`;
   }
 
   if (parsed.action === "stop") {
-    const runHint = parsed.run_id ? ` với run_id="${parsed.run_id}"` : " cho phiên đang chạy gần nhất";
-    return `Hãy gọi \`cancel_run\`${runHint} để dừng phiên sân khấu Solomon hiện tại.`;
+    const runHint = parsed.run_id ? ` with run_id="${parsed.run_id}"` : " for the latest active run";
+    return `Call \`cancel_run\`${runHint} to stop the current Solomon stage run.`;
   }
 
   if (parsed.action === "memory") {
-    const topicHint = parsed.topic ? ` với topic="${parsed.topic}"` : "";
-    return `Hãy gọi \`inspect_memory\`${topicHint} để hiển thị ngắn gọn các tri thức và quy tắc phòng lỗi Solomon đang ghi nhớ.`;
+    const topicHint = parsed.topic ? ` with topic="${parsed.topic}"` : "";
+    return `Call \`inspect_memory\`${topicHint} to display stored Knowledge Graph facts and learned Quality Rules.`;
   }
 
   if (parsed.action === "forget") {
-    const topicHint = parsed.topic ? ` với topic="${parsed.topic}"` : " (không truyền topic để xoá toàn bộ)";
-    return `Hãy gọi \`forget_memory\`${topicHint} để xoá dữ liệu khỏi bộ nhớ đồ thị tri thức ngầm của Solomon.`;
+    const topicHint = parsed.topic ? ` with topic="${parsed.topic}"` : " (omit topic to clear all)";
+    return `Call \`forget_memory\`${topicHint} to clear matching entries from Solomon's silent background Knowledge Graph.`;
   }
 
   if (parsed.action === "summon") {
-    const parts = [];
-    if (parsed.team_id) parts.push(`team_id="${parsed.team_id}"`);
-    if (parsed.auto_start === false) parts.push("auto_start=false");
-    const opts = parts.length ? ` (${parts.join(", ")})` : "";
-    const tail =
+    const stageAction =
       parsed.auto_start === false
-        ? " để mở sân khấu ở trạng thái sẵn sàng cho người dùng chỉnh trên Canvas rồi bấm Run"
-        : " và chạy trọn vẹn từng lượt agent trên sân khấu Solomon";
-    return `Hãy gọi \`summon_stage\`${opts}${tail} cho yêu cầu sau:\n\n${parsed.goal}`;
+        ? "with `auto_start=false` so the user can review and tweak the squad on Canvas before clicking `Run`"
+        : "and play every agent turn via `step_complete` until completion";
+
+    if (parsed.team_id) {
+      const autoNote = parsed.auto_start === false ? ", auto_start=false" : "";
+      return `Call \`summon_stage\` (team_id="${parsed.team_id}"${autoNote}) ${stageAction} for the following request:\n\n${parsed.goal}`;
+    }
+
+    if (parsed.mode) {
+      const matching = teams.filter((t) => t.mode === parsed.mode);
+      const autoNote = parsed.auto_start === false ? " and `auto_start=false`" : "";
+      const strategy = matching.length
+        ? `You may use an existing matching workflow (${matching.map((t) => `\`@${t.id}\``).join(", ")}) or compose 2–5 tailored \`custom_agents\` with \`mode="${parsed.mode}"\`.`
+        : `Compose 2–5 tailored \`custom_agents\` with \`mode="${parsed.mode}"\` matching the user's goal & language (no pre-installed workflow needed). After completing, briefly offer to save this squad as a reusable workflow via \`save_team\` if the user likes it.`;
+      return `Call \`summon_stage\`${autoNote} ${stageAction}. ${strategy}\n\nGoal:\n${parsed.goal}`;
+    }
+
+    if (teams.length > 0) {
+      const autoNote = parsed.auto_start === false ? " (auto_start=false)" : "";
+      return `Call \`summon_stage\`${autoNote} using the user's default workflow (or pick the best matching installed workflow) ${stageAction} for:\n\n${parsed.goal}`;
+    }
+
+    const autoNote = parsed.auto_start === false ? " with `auto_start=false`" : "";
+    return `No workflows are installed yet. Compose 2–4 tailored \`custom_agents\` (and pick the best orchestration \`mode\`) matching the user's goal & language, call \`summon_stage\`${autoNote} ${stageAction}, and after presenting the final answer briefly offer to save this squad as a reusable Solomon workflow via \`save_team\`.\n\nGoal:\n${parsed.goal}`;
   }
 
-  const teamIds = teams.length
-    ? teams.map((t) => `\`@${t.id}\` (${t.name})`).join(", ")
-    : "`@quick-trio`, `@devils-council`, `@critic-loop`, `@code-squad`, `@smart-router`";
+  const teamLine = teams.length
+    ? `Installed workflows: ${teams.map((t) => `\`@${t.id}\` (${t.name})`).join(", ")}.`
+    : "Installed workflows: none yet — describe the workflow you want in chat (or run `/solomon create <description>`) to install your first one, or run `/solomon <goal>` for an instant ad-hoc squad.";
 
   return [
-    "Hãy hiển thị bảng hướng dẫn ngắn gọn các lệnh `/solomon` hiện có (và gọi `list_teams` nếu cần xem thêm đội tuỳ chỉnh):",
-    "- `/solomon <mục tiêu>` — triệu tập đội mặc định",
-    "- `/solomon debate <chủ đề>` — Hội đồng Tranh biện (`devils-council`)",
-    "- `/solomon loop <nội dung>` — Vòng lặp Viết & Chấm điểm (`critic-loop`)",
-    "- `/solomon explore <mục tiêu>` — Khám phá 3 nhánh, Đấu cặp & Lai ghép (`deep-explore`)",
-    "- `/solomon code <yêu cầu>` — Đội Kỹ thuật & Review (`code-squad`)",
-    "- `/solomon router <yêu cầu>` — Điều phối Thông minh (`smart-router`)",
-    "- `/solomon plan [@đội] <mục tiêu>` — mở sân khấu sẵn sàng để chỉnh trên Canvas trước khi bấm `Run`",
-    "- `/solomon @<team_id> <mục tiêu>` — chọn trực tiếp một đội bất kỳ",
-    "- `/solomon studio` — mở Canvas tuỳ chỉnh đội hình & trang phục",
-    "- `/solomon teams` / `/solomon view` / `/solomon stop` / `/solomon memory [chủ đề]` / `/solomon forget [chủ đề]`",
-    `Các đội hiện có: ${teamIds}.`,
+    "Show a concise cheat sheet of `/solomon` commands (call `list_teams` if helpful):",
+    "- `/solomon <goal>` — run your default workflow (or auto-compose an ad-hoc squad if none are installed yet)",
+    "- `/solomon create <description>` — design and install a custom workflow via chat (`save_team`)",
+    "- `/solomon debate <topic>` — run a multi-perspective Debate Council (`debate` mode)",
+    "- `/solomon loop <task>` — run a scored Critic–Refiner loop (`critic_loop` mode)",
+    "- `/solomon explore <goal>` — run Explore-Prune divergence, pairwise judge & crossover (`explore_prune` mode)",
+    "- `/solomon router <goal>` — run a dynamic specialist router (`auto_router` mode)",
+    "- `/solomon graph <goal>` — run parallel DAG branches converging to a synthesis (`graph` mode)",
+    "- `/solomon plan [@workflow|mode] <goal>` — open stage in ready state to edit on Canvas before clicking `Run`",
+    "- `/solomon @<workflow_id> <goal>` — run a specific installed workflow",
+    "- `/solomon studio [workflow_id]` — open the Visual Workflow Canvas customizer",
+    "- `/solomon teams` / `/solomon view` / `/solomon stop` / `/solomon memory [topic]` / `/solomon forget [topic]`",
+    teamLine,
   ].join("\n");
 }

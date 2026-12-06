@@ -58,13 +58,16 @@ test("installAntigravityPlugin writes a compliant Antigravity plugin bundle and 
     assert.ok(fs.existsSync(path.join(pluginDir, "assets", "icon.png")));
     assert.ok(fs.existsSync(path.join(pluginDir, "README.md")));
 
+    // Default language is English ("en")
+    assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_LANGUAGE, "en");
+
     // User customizes language -> re-install preserves SOLOMON_LANGUAGE
-    mcpConfig.mcpServers.stage.env.SOLOMON_LANGUAGE = "en";
+    mcpConfig.mcpServers.stage.env.SOLOMON_LANGUAGE = "vi";
     fs.writeFileSync(path.join(pluginDir, "mcp_config.json"), JSON.stringify(mcpConfig, null, 2), "utf8");
     installAntigravityPlugin({ repoRoot: root, pluginDir, noAutoUpdate: true });
 
     const updatedMcp = JSON.parse(fs.readFileSync(path.join(pluginDir, "mcp_config.json"), "utf8"));
-    assert.equal(updatedMcp.mcpServers.stage.env.SOLOMON_LANGUAGE, "en");
+    assert.equal(updatedMcp.mcpServers.stage.env.SOLOMON_LANGUAGE, "vi");
     assert.equal(updatedMcp.mcpServers.stage.env.SOLOMON_AUTO_UPDATE, "false");
     assert.match(updatedMcp.mcpServers.stage.args[0], /server\/index\.mjs$/);
   } finally {
@@ -85,7 +88,7 @@ test("upsertCodexMcpConfig preserves unrelated Codex settings, comments, and oth
     'args = ["-y", "github:Shaun-le/Solomon"]',
     "",
     "[mcp_servers.solomon.env]",
-    'SOLOMON_LANGUAGE = "en"',
+    'SOLOMON_LANGUAGE = "vi"',
     'SOLOMON_AUTO_MODE = "manual"',
     "",
     "[mcp_servers.solomon_extra]",
@@ -110,7 +113,7 @@ test("upsertCodexMcpConfig preserves unrelated Codex settings, comments, and oth
 
   // Previous user env preferences preserved alongside new command/args
   assert.match(updated, /command = "\/usr\/local\/bin\/node"/);
-  assert.match(updated, /SOLOMON_LANGUAGE = "en"/);
+  assert.match(updated, /SOLOMON_LANGUAGE = "vi"/);
   assert.match(updated, /SOLOMON_AUTO_MODE = "manual"/);
   assert.match(updated, /SOLOMON_AUTO_UPDATE = "true"/);
 });
@@ -138,6 +141,7 @@ test("installCodex registers config.toml with backup and installs $solomon skill
     const toml = fs.readFileSync(configPath, "utf8");
     assert.match(toml, /model = "gpt-5\.4"/);
     assert.match(toml, /\[mcp_servers\.solomon\]/);
+    assert.match(toml, /SOLOMON_LANGUAGE = "en"/);
     assert.match(toml, /scripts\/launcher\.mjs/);
     assert.ok(fs.existsSync(path.join(skillDir, "SKILL.md")));
     assert.ok(fs.existsSync(agentsSkillPath));

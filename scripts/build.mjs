@@ -25,7 +25,6 @@ const modules = [
   "verifier.mjs",
   "store.mjs",
   "memory.mjs",
-  "presets.mjs",
   "slash.mjs",
   "types.mjs",
   "web.mjs",

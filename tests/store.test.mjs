@@ -11,36 +11,32 @@ function makeTempStore(env = {}) {
   return { dir, store };
 }
 
-test("store seeds 6 presets and defaults to smart auto_mode", () => {
+test("store starts clean with zero pre-installed workflows and defaults to smart auto_mode + English", () => {
   const { dir, store } = makeTempStore({
     SOLOMON_AUTO_MODE: "${user_config.auto_mode}",
     SOLOMON_LANGUAGE: "${user_config.language}",
+    SOLOMON_DEFAULT_TEAM: "${user_config.default_team}",
   });
   try {
     const settings = store.getSettings();
     assert.equal(settings.auto_mode, "smart");
-    assert.equal(settings.default_team, "quick-trio");
-    assert.equal(settings.language, "vi");
+    assert.equal(settings.default_team, "");
+    assert.equal(settings.language, "en");
 
     const teams = store.listTeams();
-    assert.equal(teams.length, 6);
-    assert.ok(teams.some((t) => t.id === "quick-trio"));
-    assert.ok(teams.some((t) => t.id === "devils-council"));
-    assert.ok(teams.some((t) => t.id === "critic-loop"));
-    assert.ok(teams.some((t) => t.id === "code-squad"));
-    assert.ok(teams.some((t) => t.id === "smart-router"));
-    assert.ok(teams.some((t) => t.id === "deep-explore"));
+    assert.equal(teams.length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("store saves, duplicates, deletes custom teams and resets customized presets", () => {
+test("store saves, auto-sets first default, duplicates, and deletes user workflows cleanly", () => {
   const { dir, store } = makeTempStore();
   try {
-    const custom = store.saveTeam({
+    // First workflow created via chat automatically becomes default_team
+    const legal = store.saveTeam({
       name: "Đội Pháp lý & Tài chính",
-      icon: "🏛️",
+      icon: "",
       mode: "debate",
       agents: [
         { name: "Luật sư", role: "Legal", prompt: "Đánh giá rủi ro pháp lý." },
@@ -48,30 +44,30 @@ test("store saves, duplicates, deletes custom teams and resets customized preset
         { name: "CEO", role: "Chair", is_synthesizer: true, prompt: "Chốt quyết định cuối." },
       ],
     });
-    assert.equal(custom.id, "doi-phap-ly-tai-chinh");
-    assert.equal(store.listTeams().length, 7);
+    assert.equal(legal.id, "doi-phap-ly-tai-chinh");
+    assert.equal(legal.builtin, false);
+    assert.equal(store.listTeams().length, 1);
+    assert.equal(store.getSettings().default_team, legal.id);
 
-    store.saveSettings({ default_team: custom.id });
-    assert.equal(store.getSettings().default_team, custom.id);
-
-    const copy = store.duplicateTeam(custom.id, "Đội Copy");
+    // Duplicating keeps existing valid default_team
+    const copy = store.duplicateTeam(legal.id, "Đội Copy");
     assert.equal(copy.id, "doi-copy");
-    assert.equal(store.listTeams().length, 8);
+    assert.equal(store.listTeams().length, 2);
+    assert.equal(store.getSettings().default_team, legal.id);
 
-    // Deleting active default_team falls back cleanly to quick-trio
-    const delRes = store.deleteTeam(custom.id);
-    assert.equal(delRes.action, "deleted");
-    assert.equal(store.getSettings().default_team, "quick-trio");
+    // Deleting active default_team falls back cleanly to the next remaining workflow
+    const delFirst = store.deleteTeam(legal.id);
+    assert.equal(delFirst.action, "deleted");
+    assert.equal(store.getSettings().default_team, copy.id);
 
-    // Customizing a preset and resetting it restores factory name
-    const orig = store.getTeam("quick-trio");
-    store.saveTeam({ ...orig, name: "Quick Trio Custom" });
-    assert.equal(store.getTeam("quick-trio").name, "Quick Trio Custom");
-    assert.equal(store.getTeam("quick-trio").customized, true);
+    // Deleting the last remaining workflow resets default_team back to ""
+    const delLast = store.deleteTeam(copy.id);
+    assert.equal(delLast.action, "deleted");
+    assert.equal(store.listTeams().length, 0);
+    assert.equal(store.getSettings().default_team, "");
 
-    const reset = store.deleteTeam("quick-trio");
-    assert.equal(reset.action, "reset_preset");
-    assert.equal(store.getTeam("quick-trio").name, orig.name);
+    // Deleting a non-existent workflow throws cleanly
+    assert.throws(() => store.deleteTeam("non-existent"), /not found/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

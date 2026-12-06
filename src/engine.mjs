@@ -129,6 +129,8 @@ export class StageEngine {
     graph,
     rubric,
     verifiers,
+    loop,
+    debate_rounds,
     preflight,
     scope,
     cwd,
@@ -136,7 +138,7 @@ export class StageEngine {
   }) {
     const cleanGoal = String(goal || "").trim();
     if (!cleanGoal) {
-      throw new Error("Cần cung cấp `goal` (câu hỏi hoặc mục tiêu cho sân khấu agent).");
+      throw new Error("`goal` is required to summon the Solomon stage.");
     }
 
     const settings = this.store.getSettings();
@@ -146,27 +148,57 @@ export class StageEngine {
       team = normalizeTeam(
         {
           id: "ad-hoc",
-          name: title || "Đội tuỳ biến nhanh",
+          name: title || (settings.language === "vi" ? "Đội tuỳ biến nhanh" : "Ad-Hoc Squad"),
           icon: "",
-          description: "Đội hình tạo tức thời cho phiên này.",
+          description:
+            settings.language === "vi"
+              ? "Đội hình tạo tức thời cho phiên này."
+              : "On-the-fly squad composed for this session.",
           mode: mode || (graph?.edges?.length ? "graph" : "pipeline"),
           stage_theme: stage_theme || settings.stage_theme || "minimal",
           outfit: OUTFIT_SETS.includes(outfit) ? outfit : settings.outfit || "default",
           graph,
           rubric,
           verifiers,
+          loop,
+          debate_rounds,
           preflight: Boolean(preflight),
           agents: custom_agents,
         },
         { builtin: false }
       );
     } else {
-      const targetId = team_id || settings.default_team || "quick-trio";
-      team = this.store.getTeam(targetId) || this.store.getTeam("quick-trio");
-      if (!team) {
-        throw new Error(`Không tìm thấy đội "${targetId}".`);
+      const allTeams = this.store.listTeams();
+      const requestedId = team_id ? slugify(team_id, "") : "";
+      if (requestedId) {
+        team = this.store.getTeam(requestedId);
+        if (!team) {
+          const available = allTeams.length
+            ? `Installed workflows: ${allTeams.map((t) => t.id).join(", ")}.`
+            : "No workflows are installed yet.";
+          throw new Error(
+            `Workflow "${requestedId}" not found. ${available} Pass \`custom_agents\` (2–8 agents) to run an ad-hoc squad right away, or create a reusable workflow via \`save_team\`.`
+          );
+        }
+      } else {
+        const defaultId = settings.default_team ? slugify(settings.default_team, "") : "";
+        team = (defaultId && this.store.getTeam(defaultId)) || allTeams[0] || null;
+        if (!team) {
+          throw new Error(
+            "No workflows are installed yet. Compose 2–5 tailored agents and pass them via `custom_agents` to `summon_stage` to run immediately, or create a reusable workflow via `save_team`."
+          );
+        }
       }
-      if (stage_theme || outfit || graph || rubric || verifiers || preflight !== undefined) {
+      if (
+        stage_theme ||
+        outfit ||
+        graph ||
+        rubric ||
+        verifiers ||
+        loop ||
+        debate_rounds !== undefined ||
+        preflight !== undefined
+      ) {
         team = normalizeTeam(
           {
             ...team,
@@ -175,9 +207,11 @@ export class StageEngine {
             graph: graph || team.graph,
             rubric: rubric || team.rubric,
             verifiers: verifiers || team.verifiers,
+            loop: loop || team.loop,
+            debate_rounds: debate_rounds !== undefined ? debate_rounds : team.debate_rounds,
             preflight: preflight !== undefined ? Boolean(preflight) : team.preflight,
           },
-          { builtin: team.builtin }
+          { builtin: false }
         );
       }
     }

@@ -61,9 +61,15 @@ function loadStageHtml(overridePath) {
 function buildInstructions(store) {
   const settings = store.getSettings();
   const teams = store.listTeams();
-  const teamLines = teams
-    .map((t) => `- \`${t.id}\` (${t.name}, mode: ${t.mode}, ${t.agents.length} agents): ${t.description}`)
-    .join("\n");
+  const defaultTeam =
+    (settings.default_team && teams.find((t) => t.id === settings.default_team)) ||
+    teams[0] ||
+    null;
+  const teamLines = teams.length
+    ? teams
+        .map((t) => `- \`${t.id}\` (${t.name}, mode: ${t.mode}, ${t.agents.length} agents): ${t.description}`)
+        .join("\n")
+    : "- (None installed yet — Solomon ships with zero pre-installed workflows. Users create and install their own workflows conversationally in chat via `save_team` or visually in Canvas.)";
 
   let triggerPolicy;
   if (settings.auto_mode === "always") {
@@ -71,7 +77,7 @@ function buildInstructions(store) {
       "AUTO-STAGE MODE = ALWAYS: Unless the user explicitly asks for a quick direct reply without agents, call `summon_stage` first for every user question so the Solomon stage appears live in the conversation.";
   } else if (settings.auto_mode === "manual") {
     triggerPolicy =
-      "AUTO-STAGE MODE = MANUAL: Only call `summon_stage` when the user asks to use Solomon, a team, multi-agent, debate, critic loop, or stage.";
+      "AUTO-STAGE MODE = MANUAL: Only call `summon_stage` when the user asks to use Solomon, a team/workflow, multi-agent, debate, critic loop, or stage.";
   } else {
     triggerPolicy =
       "AUTO-STAGE MODE = SMART (default): Proactively call `summon_stage` whenever the user's request benefits from multiple perspectives, analysis, planning, brainstorming, writing/editing, architecture/code design, review, comparison, or decision-making. Skip the stage for trivial greetings, 1-line factual lookups, or tiny clarifications.";
@@ -81,33 +87,39 @@ function buildInstructions(store) {
     "Solomon is a minimalist multi-agent stage & Quality Engine plugin for MCP hosts (Claude Desktop, Claude Code, Google Antigravity, OpenAI Codex). YOU (the host AI) play every agent role in turn while Solomon orchestrates the flow (Pipeline, Parallel Graph Waves, Blind Debate Council, Rubric-Gated Critic-Refiner Loop, Explore-Prune Tournament, Auto-Router, Pre-Flight Ambiguity Gate, Deterministic Verifiers, Human Approval Gates) and renders the animated SoloBots stage right in the conversation (or via the companion Local Web Stage for terminal clients).",
     "",
     triggerPolicy,
-    `Default team: \`${settings.default_team}\`. Preferred UI language: \`${settings.language}\`. Default outfit: \`${settings.outfit}\`.`,
+    `Default workflow: ${defaultTeam ? `\`${defaultTeam.id}\`` : "(none installed yet — compose ad-hoc `custom_agents` on the fly)"}. Preferred UI language: \`${settings.language}\`. Default outfit: \`${settings.outfit}\`.`,
+    "",
+    "ZERO PRE-INSTALLED WORKFLOWS (CHAT-FIRST WORKFLOW CREATION):",
+    "- Solomon intentionally ships with NO built-in preset workflows. Every workflow is created and owned by the user via chat or Canvas.",
+    "- **Install / create via chat**: Whenever the user asks to create, install, or configure a workflow/squad (e.g. 'create a code review workflow', 'set up a debate team for product decisions', '/solomon create ...'), design 2–8 specialized agents with crisp role-specific prompts, choose the right `mode` (`pipeline` | `graph` | `debate` | `critic_loop` | `explore_prune` | `auto_router`), attach optional `rubric`, `verifiers`, `approval_after`, `graph`, and SoloBots styling, then save it immediately via `save_team` (the first saved workflow automatically becomes the default).",
+    "- **Instant ad-hoc runs when no workflow is installed (or when no saved workflow matches a requested mode)**: Do NOT stall or complain about missing presets. Immediately compose 2–5 tailored `custom_agents` (matching the user's goal & language) and call `summon_stage(goal, custom_agents: [...], mode: ...)`. Once the run finishes and you present the final answer, briefly offer to save that squad as a reusable workflow via `save_team` if the user liked it.",
     "",
     "SLASH COMMANDS (`/solomon`) — ALWAYS HONOR EVEN IN MANUAL MODE (also `$solomon` in Codex):",
     "Whenever the user's message starts with `/solomon` or `$solomon` (case-insensitive), immediately execute the matching Solomon tool:",
-    "- `/solomon <goal>` -> `summon_stage(goal)` with default team.",
-    "- `/solomon debate <topic>` -> `summon_stage(goal, team_id: 'devils-council')`.",
-    "- `/solomon loop <task>` or `/solomon critic <task>` -> `summon_stage(goal, team_id: 'critic-loop')`.",
-    "- `/solomon explore <goal>` -> `summon_stage(goal, team_id: 'deep-explore')` (Diverge -> Pairwise Judge -> Crossover).",
-    "- `/solomon code <task>` -> `summon_stage(goal, team_id: 'code-squad')`.",
-    "- `/solomon router <goal>` -> `summon_stage(goal, team_id: 'smart-router')`.",
-    "- `/solomon plan [@team_id] <goal>` -> `summon_stage(goal, team_id?, auto_start: false)` so the user can edit on Canvas before clicking `Run`.",
-    "- `/solomon @<team_id> <goal>` -> `summon_stage(goal, team_id: '<team_id>')`.",
-    "- `/solomon studio [team_id]` or `/solomon canvas [team_id]` -> `open_studio(team_id?)`.",
-    "- `/solomon teams` -> `list_teams()`.",
+    "- `/solomon <goal>` -> `summon_stage(goal)` using the user's default workflow (or compose tailored `custom_agents` on the fly if no workflows are installed yet).",
+    "- `/solomon create <description>` (or `new` / `setup` / `install`) -> design & save a custom workflow via `save_team`.",
+    "- `/solomon debate <topic>` -> run in `debate` mode (use a matching installed workflow or compose `custom_agents` with `mode: 'debate'`).",
+    "- `/solomon loop <task>` or `/solomon critic <task>` -> run in `critic_loop` mode (matching installed workflow or `custom_agents` with `mode: 'critic_loop'`).",
+    "- `/solomon explore <goal>` -> run in `explore_prune` mode (Diverge -> Pairwise Judge -> Crossover).",
+    "- `/solomon router <goal>` -> run in `auto_router` mode.",
+    "- `/solomon graph <goal>` -> run in `graph` (parallel DAG) mode.",
+    "- `/solomon plan [@workflow_id|mode] <goal>` -> `summon_stage(goal, ..., auto_start: false)` so the user can edit on Canvas before clicking `Run`.",
+    "- `/solomon @<workflow_id> <goal>` -> `summon_stage(goal, team_id: '<workflow_id>')`.",
+    "- `/solomon studio [workflow_id]` or `/solomon canvas [workflow_id]` -> `open_studio(team_id?)`.",
+    "- `/solomon teams` or `/solomon workflows` -> `list_teams()`.",
     "- `/solomon view [run_id]` -> `view_stage(run_id?)`.",
     "- `/solomon stop [run_id]` -> `cancel_run(run_id)`.",
     "- `/solomon memory [topic]` -> `inspect_memory(topic?)` (explicit user-requested view of stored facts & learned quality rules).",
     "- `/solomon forget [topic]` -> `forget_memory(topic?)` (silently clears background memory for a topic or all).",
-    "- `/solomon` or `/solomon help` -> briefly list the `/solomon` commands and available teams (call `list_teams` if helpful).",
+    "- `/solomon` or `/solomon help` -> briefly list the `/solomon` commands and installed workflows (call `list_teams` if helpful).",
     "",
-    "AVAILABLE TEAMS:",
+    "INSTALLED WORKFLOWS:",
     teamLines,
     "",
     "EXECUTION LOOP & QUALITY ENGINE:",
-    "1. Call `summon_stage(goal, team_id?, auto_start?, preflight?, scope?)` — opens the live Solomon Stage. Pass `preflight: true` for high-stakes ambiguous goals so Solomon can pause once to clarify missing constraints before running the squad. Pass `auto_start: false` to let the user edit on Canvas first.",
+    "1. Call `summon_stage(goal, team_id?, custom_agents?, mode?, auto_start?, preflight?, scope?)` — opens the live Solomon Stage. Pass `preflight: true` for high-stakes ambiguous goals so Solomon can pause once to clarify missing constraints before running the squad. Pass `auto_start: false` to let the user edit on Canvas first.",
     "2. Roleplay the active agent faithfully following its `instructions` and topology-isolated `prior_handoffs`, then call `step_complete(...)`.",
-    "   - Keep `speech` strictly a short status/activity phrase (2–5 words, e.g. 'Đang phân tích', 'Đã chốt phương án') — NEVER put long prose in `speech`.",
+    "   - Keep `speech` strictly a short status/activity phrase (2–5 words, e.g. 'Analyzing architecture', 'Đang phân tích') — NEVER put long prose in `speech`.",
     "   - Put the agent's real substantive work in `output` (optionally add concise `key_points` and `claims` / `claim_verdicts` to track verified facts vs assumptions).",
     "   - On `critique` turns: pass `rubric_scores` (server computes weighted score, enforces per-axis minimums & blocker veto) + `issues` (with `severity`: blocker|major|minor) + `issue_updates` + `checked_points` (required when scoring >= 9.0 on round 1). On producer refinement rounds, address all open blockers via `resolved_issues`.",
     "   - On `route` turns: pass `selected_agents`. On `pairwise_judge` turns (`explore_prune`): pass `pairwise_comparisons`. On `preflight` turns: pass `ambiguity` (+ `clarifying_questions` & `default_assumptions` if `'high'`).",
@@ -116,12 +128,12 @@ function buildInstructions(store) {
     "   - Mid-turn you may call `agent_speak` with a short 2–5 word activity status.",
     "3. `step_complete` returns the next agent's brief. Repeat until status is `completed` or `waiting_approval`.",
     "4. If status is `waiting_approval` (approval gate or pre-flight clarification), pause and ask the user concisely so they can Approve / Revise / Stop or reply in chat.",
-    "5. When `completed`, present a clear, well-structured final answer to the user.",
+    "5. When `completed`, present a clear, well-structured final answer to the user (and if this was an ad-hoc `custom_agents` run, briefly offer to save it as a reusable workflow via `save_team`).",
     "",
     "CUSTOMIZATION:",
-    "- The user can click `Tuỳ chỉnh` on the stage (or you can call `open_studio`) to open the visual Workflow Canvas customizer (drag nodes, connect parallel branches, edit prompts, pick SoloBots characters & outfits: default / xmas / pool / beach).",
+    "- The user can click `Customize` on the stage (or you can call `open_studio`) to open the visual Workflow Canvas customizer (drag nodes, connect parallel branches, edit prompts, pick SoloBots characters & outfits: default / xmas / pool / beach).",
     "- If the user clicks `Run` on a staged session, call `start_stage_run(run_id)` to fetch the first brief and execute the team.",
-    "- If the user asks in chat to create/edit/delete a team or change settings/outfits, call `save_team` / `delete_team` / `set_settings` directly.",
+    "- If the user asks in chat to create/edit/delete a workflow or change settings/outfits, call `save_team` / `delete_team` / `set_settings` directly.",
   ].join("\n");
 }
 
@@ -183,6 +195,11 @@ function summarizeRunText(run, brief, waitingApproval) {
       );
     } else {
       lines.push("HOÀN TẤT: Toàn bộ đội agent đã xong lượt. Hãy trình bày câu trả lời cuối cùng rõ ràng cho người dùng.");
+    }
+    if (run.team.id === "ad-hoc") {
+      lines.push(
+        "(Ad-hoc squad completed: briefly offer to save this squad as a reusable Solomon workflow via `save_team` if the user liked it.)"
+      );
     }
   }
   return lines.join("\n");
@@ -308,14 +325,15 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           goal: { type: "string", description: "The user's question, task, or problem to solve." },
           team_id: {
             type: "string",
-            description: "ID of a preset or custom team. Omit to use the user's default team.",
+            description:
+              "ID of a user-installed workflow/team. Omit to use the default workflow, or pass `custom_agents` to spin up an ad-hoc squad when no workflows are installed yet.",
           },
           custom_agents: {
             type: "array",
             minItems: 2,
             maxItems: 8,
             items: AGENT_SCHEMA,
-            description: "Optional ad-hoc list of 2–8 agents created on the fly for this session.",
+            description: "Ad-hoc list of 2–8 agents tailored on the fly for this session (recommended whenever no workflow is installed yet).",
           },
           mode: {
             type: "string",
@@ -328,6 +346,20 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
             type: "array",
             items: VERIFIER_SCHEMA,
             description: "Optional deterministic verifiers applied to the final output.",
+          },
+          loop: {
+            type: "object",
+            description: "Optional critic_loop settings for ad-hoc or overridden runs.",
+            properties: {
+              max_rounds: { type: "integer", minimum: 1, maximum: 5 },
+              target_score: { type: "number", minimum: 1, maximum: 10 },
+            },
+          },
+          debate_rounds: {
+            type: "integer",
+            minimum: 1,
+            maximum: 3,
+            description: "Optional number of debate rounds (1–3) for debate mode.",
           },
           preflight: {
             type: "boolean",
@@ -676,10 +708,10 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       handler: async (args) => {
         const payload = engine.getAppPayload({ initialTab: "canvas" });
         if (args?.team_id) payload.focus_team_id = args.team_id;
-        return textResult(
-          `Đã mở Solomon Canvas với ${payload.teams.length} đội agent (chế độ tự động: ${payload.settings.auto_mode}, đội mặc định: ${payload.settings.default_team}).`,
-          payload
-        );
+        const summary = payload.teams.length
+          ? `Opened Solomon Canvas with ${payload.teams.length} workflow(s) (auto_mode: ${payload.settings.auto_mode}, default: ${payload.settings.default_team || payload.teams[0].id}).`
+          : `Opened Solomon Canvas (no workflows installed yet — create one visually here or describe what you want in chat so Solomon saves it via \`save_team\`).`;
+        return textResult(summary, payload);
       },
     },
     {
@@ -709,20 +741,26 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     },
     {
       name: "list_teams",
-      title: "Solomon: Danh sách đội Agent",
-      description: "List all built-in and custom multi-agent teams along with current Solomon settings.",
+      title: "Solomon: List Installed Workflows",
+      description: "List all user-installed multi-agent workflows along with current Solomon settings.",
       stage: false,
       readOnly: true,
       inputSchema: { type: "object", properties: {} },
       handler: async () => {
         const teams = store.listTeams();
         const settings = store.getSettings();
+        if (!teams.length) {
+          return textResult(
+            `Auto-stage: ${settings.auto_mode} | Outfit: ${settings.outfit}\n\nNo workflows installed yet. Describe the agents & flow you want in chat to create one via \`save_team\`, or run \`/solomon <goal>\` for an instant ad-hoc squad.`,
+            { teams, settings }
+          );
+        }
         const lines = teams.map(
           (t) =>
             `- ${t.name} (\`${t.id}\`) [${t.mode}]${t.id === settings.default_team ? " [DEFAULT]" : ""}: ${t.agents.map((a) => a.name).join(" -> ")}`
         );
         return textResult(
-          `Chế độ tự động: ${settings.auto_mode} | Đội mặc định: ${settings.default_team} | Trang phục: ${settings.outfit}\n\n${lines.join("\n")}`,
+          `Auto-stage: ${settings.auto_mode} | Default workflow: ${settings.default_team || teams[0].id} | Outfit: ${settings.outfit}\n\n${lines.join("\n")}`,
           { teams, settings }
         );
       },
@@ -782,8 +820,8 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     },
     {
       name: "duplicate_team",
-      title: "Solomon: Nhân bản đội Agent",
-      description: "Duplicate an existing preset or custom team so it can be freely customized.",
+      title: "Solomon: Duplicate Workflow",
+      description: "Duplicate an existing saved workflow/team so it can be freely customized.",
       stage: false,
       readOnly: false,
       inputSchema: {
@@ -796,7 +834,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       },
       handler: async (args) => {
         const team = store.duplicateTeam(args.source_id, args.new_name);
-        return textResult(`Đã nhân bản thành ${team.name} (\`${team.id}\`).`, {
+        return textResult(`Duplicated workflow into ${team.name} (\`${team.id}\`).`, {
           team,
           teams: store.listTeams(),
           settings: store.getSettings(),
@@ -805,8 +843,8 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     },
     {
       name: "delete_team",
-      title: "Solomon: Xoá / Đặt lại đội Agent",
-      description: "Delete a custom team, or reset a modified preset team back to factory default.",
+      title: "Solomon: Delete Workflow",
+      description: "Delete a saved multi-agent workflow/team.",
       stage: false,
       readOnly: false,
       inputSchema: {
@@ -818,11 +856,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       },
       handler: async (args) => {
         const res = store.deleteTeam(args.team_id);
-        const msg =
-          res.action === "reset_preset"
-            ? `Đã khôi phục đội mẫu \`${res.id}\` về mặc định.`
-            : `Đã xoá đội \`${res.id}\`.`;
-        return textResult(msg, {
+        return textResult(`Deleted workflow \`${res.id}\`.`, {
           ...res,
           teams: store.listTeams(),
           settings: store.getSettings(),
@@ -978,56 +1012,68 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
   const PROMPTS = [
     {
       name: "solomon",
-      title: "Solomon: Gọi lệnh /solomon",
+      title: "Solomon: Run /solomon Command",
       description:
-        "Gọi nhanh Solomon bằng cú pháp gọn: <mục tiêu>, debate <chủ đề>, loop <nội dung>, code <yêu cầu>, plan <mục tiêu>, @<team_id> <mục tiêu>, studio, teams, help.",
+        "Invoke Solomon cleanly: <goal>, create <description>, debate <topic>, loop <task>, explore <goal>, router <goal>, graph <goal>, plan <goal>, @<workflow_id> <goal>, studio, teams, help.",
       arguments: [
         {
           name: "command",
           description:
-            "Lệnh hoặc mục tiêu (VD: 'debate Nên chọn Go hay Node?', 'loop Viết lại intro', 'plan ...', '@code-squad ...', 'studio'). Để trống để xem hướng dẫn.",
+            "Command or goal (e.g. 'create 3-agent PR review workflow', 'debate Go vs Node?', 'loop Rewrite intro', 'plan ...', '@my-team ...', 'studio'). Leave empty for help.",
           required: false,
         },
       ],
     },
     {
-      name: "team",
-      title: "Solomon: Triệu tập đội Agent",
-      description: "Chạy một đội multi-agent của Solomon trên sân khấu cho câu hỏi của bạn.",
+      name: "create-workflow",
+      title: "Solomon: Create Workflow via Chat",
+      description: "Describe the agents and flow you want so Solomon designs and installs a reusable workflow.",
       arguments: [
-        { name: "goal", description: "Câu hỏi hoặc bài toán cần đội agent xử lý", required: true },
-        { name: "team_id", description: "ID đội hình (để trống để dùng đội mặc định)", required: false },
+        {
+          name: "description",
+          description: "What this workflow should do, which agent roles you want, and preferred style/mode.",
+          required: true,
+        },
+      ],
+    },
+    {
+      name: "team",
+      title: "Solomon: Summon Workflow",
+      description: "Run an installed workflow (or auto-compose an ad-hoc squad) on the Solomon stage.",
+      arguments: [
+        { name: "goal", description: "Question or task for the squad to solve", required: true },
+        { name: "team_id", description: "Installed workflow ID (omit to use default or ad-hoc squad)", required: false },
       ],
     },
     {
       name: "debate",
-      title: "Solomon: Hội đồng Tranh biện",
-      description: "Mở Hội đồng Tranh biện 3 góc nhìn đối lập + Chủ toạ chốt quyết định.",
+      title: "Solomon: Debate Council",
+      description: "Run opposing independent perspectives before a Chair synthesizes tradeoffs and a verdict.",
       arguments: [
-        { name: "topic", description: "Chủ đề hoặc quyết định cần tranh biện", required: true },
+        { name: "topic", description: "Topic or decision to debate", required: true },
       ],
     },
     {
       name: "critic-loop",
-      title: "Solomon: Vòng lặp Viết & Chấm điểm",
-      description: "Tác giả viết và Giám khảo chấm điểm lặp tự động tới khi đạt chuẩn.",
+      title: "Solomon: Critic–Refiner Loop",
+      description: "Producer and Strict Rubric Judge loop until hitting target quality score.",
       arguments: [
-        { name: "task", description: "Nội dung cần viết hoặc tối ưu", required: true },
+        { name: "task", description: "Content or spec to draft and iteratively refine", required: true },
       ],
     },
     {
       name: "studio",
-      title: "Solomon: Mở Canvas Tuỳ chỉnh",
-      description: "Mở giao diện Canvas tuỳ chỉnh đội multi-agent, luồng song song, prompt và nhân vật Solomon.",
+      title: "Solomon: Open Workflow Canvas",
+      description: "Open the visual Workflow Canvas customizer for agent graphs, prompts, and SoloBots.",
       arguments: [],
     },
     {
       name: "custom-squad",
-      title: "Solomon: Lập đội tức thời",
-      description: "Mô tả đội chuyên gia bạn muốn và chạy ngay trên sân khấu.",
+      title: "Solomon: Ad-Hoc Squad",
+      description: "Describe specialist roles to spin up immediately on stage.",
       arguments: [
-        { name: "roles", description: "Ví dụ: Luật sư, CFO, Nhà sáng lập", required: true },
-        { name: "goal", description: "Vấn đề cần đội giải quyết", required: true },
+        { name: "roles", description: "e.g. Lawyer, CFO, Founder", required: true },
+        { name: "goal", description: "Problem for the squad to solve", required: true },
       ],
     },
   ];
@@ -1080,16 +1126,29 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         ],
       };
     }
-    if (name === "team") {
-      const teamPart = args.team_id ? ` với team_id="${args.team_id}"` : "";
+    if (name === "create-workflow") {
+      const text = buildSlashPromptMessage(
+        args.description ? `create ${args.description}` : "create",
+        store.listTeams()
+      );
       return {
-        description: "Triệu tập đội Solomon trên sân khấu",
+        description: "Create and install a Solomon workflow via chat",
+        messages: [{ role: "user", content: { type: "text", text } }],
+      };
+    }
+    if (name === "team") {
+      const teams = store.listTeams();
+      const cmd = args.team_id
+        ? `@${args.team_id} ${args.goal || ""}`
+        : `${args.goal || "(missing goal)"}`;
+      return {
+        description: "Summon a Solomon workflow on stage",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: `Hãy gọi \`summon_stage\`${teamPart} cho yêu cầu sau và chạy trọn vẹn từng lượt agent trên sân khấu Solomon:\n\n${args.goal || "(chưa nhập mục tiêu)"}`,
+              text: buildSlashPromptMessage(cmd, teams),
             },
           },
         ],
@@ -1097,13 +1156,13 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     }
     if (name === "debate") {
       return {
-        description: "Mở Hội đồng Tranh biện Solomon",
+        description: "Open a Solomon Debate Council",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: `Hãy gọi \`summon_stage\` với team_id="devils-council" cho chủ đề sau:\n\n${args.topic || "(chưa nhập chủ đề)"}`,
+              text: buildSlashPromptMessage(`debate ${args.topic || "(missing topic)"}`, store.listTeams()),
             },
           },
         ],
@@ -1111,13 +1170,13 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     }
     if (name === "critic-loop") {
       return {
-        description: "Chạy vòng lặp Viết & Chấm điểm Solomon",
+        description: "Run a Solomon Critic-Refiner Loop",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: `Hãy gọi \`summon_stage\` với team_id="critic-loop" để viết và lặp chấm điểm cho yêu cầu sau:\n\n${args.task || "(chưa nhập yêu cầu)"}`,
+              text: buildSlashPromptMessage(`loop ${args.task || "(missing task)"}`, store.listTeams()),
             },
           },
         ],
@@ -1125,13 +1184,13 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     }
     if (name === "studio") {
       return {
-        description: "Mở Solomon Canvas",
+        description: "Open Solomon Workflow Canvas",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: "Hãy gọi `open_studio` để mở màn hình Canvas tuỳ chỉnh đội multi-agent của Solomon ngay tại đây.",
+              text: "Call `open_studio` to open the interactive Solomon Workflow Canvas.",
             },
           },
         ],
@@ -1139,13 +1198,13 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     }
     if (name === "custom-squad") {
       return {
-        description: "Tạo đội tức thời trên sân khấu Solomon",
+        description: "Spin up an ad-hoc squad on the Solomon stage",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: `Hãy gọi \`summon_stage\` với \`custom_agents\` gồm các vai trò: ${args.roles || "Chuyên gia 1, Phản biện, Tổng hợp"} để giải quyết yêu cầu:\n\n${args.goal || "(chưa nhập mục tiêu)"}`,
+              text: `Call \`summon_stage\` with \`custom_agents\` for these roles: ${args.roles || "Analyst, Critic, Synthesizer"} to solve:\n\n${args.goal || "(missing goal)"}\n\nAfter completing, briefly offer to save this squad via \`save_team\` if the user likes it.`,
             },
           },
         ],

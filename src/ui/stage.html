@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="vi">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1040,6 +1040,55 @@
     color: var(--muted);
     font-size: 12.5px;
   }
+  .empty-stage {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 18px 16px 22px;
+    max-width: 440px;
+    margin: 0 auto;
+    gap: 10px;
+  }
+  .empty-bot {
+    width: 72px;
+    height: 82px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+  .empty-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+    letter-spacing: -0.015em;
+  }
+  .empty-desc {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--muted);
+    margin: 0;
+  }
+  .empty-cmd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--ink-2);
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 11px;
+  }
+  .empty-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 4px;
+    flex-wrap: wrap;
+  }
 
   @media (prefers-reduced-motion: reduce) {
     .pulse-dot, .dots i { animation: none; }
@@ -1760,6 +1809,11 @@
       run_sent: "Đã bắt đầu chạy sân khấu",
       stop_sent: "Đã dừng phiên",
       no_chat_surface: "Gõ /solomon (hoặc $solomon) trong khung chat để chạy agent",
+      empty_title: "Chưa có workflow nào được cài",
+      empty_desc: "Mô tả workflow bạn muốn ngay trong khung chat để Solomon tự thiết kế và cài đặt, hoặc gõ /solomon <mục tiêu> để chạy nhanh đội hình tạm.",
+      create_via_chat: "Tạo bằng chat",
+      open_canvas: "Mở Canvas",
+      chat_prompt_sent: "Đã gửi yêu cầu tạo workflow vào chat",
       modes: {
         graph: "Đồ thị song song",
         pipeline: "Tuần tự",
@@ -1828,6 +1882,11 @@
       run_sent: "Stage run started",
       stop_sent: "Run stopped",
       no_chat_surface: "Use /solomon (or $solomon) in chat to run agents",
+      empty_title: "No workflows installed yet",
+      empty_desc: "Describe the workflow you want in chat and Solomon will design and install it for you — or run /solomon <goal> to spin up an ad-hoc squad right away.",
+      create_via_chat: "Create via chat",
+      open_canvas: "Open Canvas",
+      chat_prompt_sent: "Sent workflow request to chat",
       modes: {
         graph: "Parallel Graph",
         pipeline: "Sequential",
@@ -1912,8 +1971,8 @@
   let inspectorMount = null;
 
   const isDark = () => document.documentElement.dataset.theme === "dark";
-  const lang = () => (payload && payload.settings && payload.settings.language === "en") ? "en" : "vi";
-  const tr = k => (I18N[lang()] || I18N.vi)[k] || k;
+  const lang = () => (payload && payload.settings && payload.settings.language === "vi") ? "vi" : "en";
+  const tr = k => (I18N[lang()] || I18N.en)[k] || k;
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   function showToast(text, err = false) {
@@ -1987,6 +2046,46 @@
     if (status === "skipped") return { action: "sleep", happy: false };
     if (status === "failed") return { action: "facepalm", happy: false };
     return { action: "idle", happy: false };
+  }
+
+  function makeBlankWorkflowDraft() {
+    const vi = lang() === "vi";
+    return cloneTeamForCanvas({
+      id: "",
+      name: vi ? "Workflow mới" : "New Workflow",
+      description: "",
+      mode: "graph",
+      outfit: "default",
+      agents: [
+        {
+          id: "analyst",
+          name: vi ? "Phân tích" : "Analyst",
+          role: "Analyst",
+          prompt: vi
+            ? "Phân tích yêu cầu rõ ràng và đề xuất hướng đi có cấu trúc."
+            : "Break down the request clearly and propose a structured approach.",
+          bot: { cast: "scout", color: "#3B9EF5", head: "visor", prop: "magnifier", outfit: [] },
+        },
+        {
+          id: "reviewer",
+          name: vi ? "Phản biện" : "Reviewer",
+          role: "Critic",
+          prompt: vi
+            ? "Kiểm định điểm yếu, rủi ro, trường hợp biên và đề xuất cải thiện cụ thể."
+            : "Challenge weak assumptions, surface risks and edge cases, and suggest concrete improvements.",
+          bot: { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", outfit: [] },
+        },
+        {
+          id: "synthesizer",
+          name: vi ? "Tổng hợp" : "Synthesizer",
+          role: "Lead",
+          prompt: vi
+            ? "Tổng hợp kết quả thành câu trả lời cuối cùng mạch lạc, thực tế."
+            : "Synthesize all contributions into a crisp, actionable final answer.",
+          bot: { cast: "idea", color: "#9B5CF6", head: "antenna", prop: "book", outfit: [] },
+        },
+      ],
+    });
   }
 
   function cloneTeamForCanvas(team) {
@@ -2336,8 +2435,58 @@
     const app = document.getElementById("app");
     const team = effectiveTeam();
     if (!team) {
+      const logoTheme = detectLogoTheme("", null, payload && payload.settings);
+      const emptySig = `empty::${isDark() ? "d" : "l"}::${lang()}::${logoTheme}`;
+      if (!forceRebuild && mountedStageSig === emptySig && app.querySelector("[data-empty-stage]")) {
+        updateToastDom();
+        return;
+      }
       destroyStageMounts();
-      app.innerHTML = `<div class="window"><div class="empty-state">${esc(tr("connecting"))}</div></div>`;
+      app.innerHTML = `
+        <div class="window" data-empty-stage="1">
+          <div class="topbar">
+            <div class="tb-left" data-wordmark>${solomonWordmark(logoTheme, isDark(), 20)}</div>
+            <div class="tb-right">
+              <button class="btn" data-open-canvas>${ICONS.sliders}<span>${esc(tr("open_canvas"))}</span></button>
+            </div>
+          </div>
+          <div class="stage">
+            <div class="stage-dots"></div>
+            <svg class="stage-clouds" viewBox="0 0 800 320" preserveAspectRatio="xMidYMid slice" shape-rendering="crispEdges">
+              <g fill="var(--cloud)" opacity="var(--cloud-op)">
+                <rect x="44" y="42" width="32" height="6"/><rect x="38" y="48" width="44" height="6"/><rect x="50" y="36" width="18" height="6"/>
+                <rect x="708" y="34" width="38" height="6"/><rect x="700" y="40" width="52" height="6"/><rect x="716" y="28" width="20" height="6"/>
+              </g>
+            </svg>
+            <div class="empty-stage">
+              <div class="empty-bot"><div class="sb-stage" data-empty-bot></div></div>
+              <div class="empty-title">${esc(tr("empty_title"))}</div>
+              <p class="empty-desc">${esc(tr("empty_desc"))}</p>
+              <div class="empty-cmd">/solomon create &lt;workflow&gt;</div>
+              <div class="empty-actions">
+                <button class="btn primary" data-create-via-chat>${esc(tr("create_via_chat"))}</button>
+                <button class="btn" data-open-canvas>${ICONS.sliders}<span>${esc(tr("open_canvas"))}</span></button>
+              </div>
+            </div>
+            <div class="stage-floor"></div>
+          </div>
+        </div>
+      `;
+      const botEl = app.querySelector("[data-empty-bot]");
+      if (botEl) {
+        const outfitSet = payload && payload.settings && payload.settings.outfit && payload.settings.outfit !== "default"
+          ? expandOutfit([payload.settings.outfit])
+          : [];
+        const handle = SoloBots.mount(
+          botEl,
+          { cast: "lead", color: "#5B5BE6", head: "antenna2", prop: "none" },
+          "wave",
+          { outfit: outfitSet }
+        );
+        stageMounts.set("__empty__", { handle });
+      }
+      mountedStageSig = emptySig;
+      updateToastDom();
       return;
     }
 
@@ -2562,11 +2711,7 @@
     const app = document.getElementById("app");
     if (!draft) {
       const team = effectiveTeam();
-      if (!team) {
-        app.innerHTML = `<div class="window"><div class="empty-state">${esc(tr("connecting"))}</div></div>`;
-        return;
-      }
-      draft = cloneTeamForCanvas(team);
+      draft = team ? cloneTeamForCanvas(team) : makeBlankWorkflowDraft();
       selectedNodeId = draft.agents[0]?.id || "__workflow__";
     }
     ensureDraftGraph(draft);
@@ -2602,8 +2747,8 @@
         <div class="field">
           <label>${esc(tr("language"))}</label>
           <select data-setting-select="language">
-            <option value="vi" ${settings.language !== "en" ? "selected" : ""}>Tiếng Việt</option>
-            <option value="en" ${settings.language === "en" ? "selected" : ""}>English</option>
+            <option value="en" ${settings.language !== "vi" ? "selected" : ""}>English</option>
+            <option value="vi" ${settings.language === "vi" ? "selected" : ""}>Tiếng Việt</option>
           </select>
         </div>
         <div class="field">
@@ -2910,8 +3055,9 @@
 
     // Workflow / Input / Output inspector
     const settings = (payload && payload.settings) || {};
-    const isDef = settings.default_team === draft.id;
-    const isBuiltin = Boolean(draft.builtin);
+    const teams = (payload && payload.teams) || [];
+    const isSaved = Boolean(draft.id && draft.id !== "ad-hoc" && teams.some(t => t.id === draft.id));
+    const isDef = isSaved && settings.default_team === draft.id;
     const modes = tr("modes");
 
     box.innerHTML = `
@@ -2967,9 +3113,9 @@
       </div>
 
       <div class="row-actions">
-        ${draft.id ? `<button class="btn sm ${isDef ? "primary" : ""}" data-set-default="${esc(draft.id)}">${esc(isDef ? tr("is_default") : tr("set_default"))}</button>` : ""}
-        ${draft.id ? `<button class="btn sm" data-dup-team="${esc(draft.id)}">${esc(tr("duplicate"))}</button>` : ""}
-        ${draft.id && (!isBuiltin || draft.customized) ? `<button class="btn sm danger" data-del-team="${esc(draft.id)}">${esc(isBuiltin ? tr("reset") : tr("delete"))}</button>` : ""}
+        ${isSaved ? `<button class="btn sm ${isDef ? "primary" : ""}" data-set-default="${esc(draft.id)}">${esc(isDef ? tr("is_default") : tr("set_default"))}</button>` : ""}
+        ${isSaved ? `<button class="btn sm" data-dup-team="${esc(draft.id)}">${esc(tr("duplicate"))}</button>` : ""}
+        ${isSaved ? `<button class="btn sm danger" data-del-team="${esc(draft.id)}">${esc(tr("delete"))}</button>` : ""}
       </div>
     `;
   }
@@ -3004,7 +3150,7 @@
     render(false);
     try {
       const arg = JSON.parse(JSON.stringify(draft));
-      if (!arg.id) delete arg.id;
+      if (!arg.id || arg.id === "ad-hoc") delete arg.id;
       delete arg.builtin;
       delete arg.customized;
       delete arg.updated_at;
@@ -3287,18 +3433,7 @@
     if (el.dataset.pickTeam !== undefined) {
       const val = el.value;
       if (val === "__new__") {
-        draft = cloneTeamForCanvas({
-          id: "",
-          name: lang() === "vi" ? "Workflow mới" : "New Workflow",
-          description: "",
-          mode: "graph",
-          outfit: "default",
-          agents: [
-            { id: "explorer", name: lang() === "vi" ? "Phân tích" : "Analyst", role: "Analyst", prompt: "Phân tích yêu cầu rõ ràng và đề xuất hướng đi.", bot: { cast: "scout", color: "#3B9EF5", head: "visor", prop: "magnifier", outfit: [] } },
-            { id: "reviewer", name: lang() === "vi" ? "Phản biện" : "Reviewer", role: "Critic", prompt: "Kiểm định điểm yếu, rủi ro và đề xuất cải thiện.", bot: { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", outfit: [] } },
-            { id: "lead", name: lang() === "vi" ? "Tổng hợp" : "Synthesizer", role: "Lead", prompt: "Tổng hợp câu trả lời cuối cùng mạch lạc.", bot: { cast: "idea", color: "#9B5CF6", head: "antenna", prop: "book", outfit: [] } },
-          ],
-        });
+        draft = makeBlankWorkflowDraft();
         selectedNodeId = draft.agents[0].id;
         renderCanvasView();
         return;
@@ -3335,12 +3470,18 @@
     if (!el) return;
 
     // Stage actions
+    if (el.dataset.createViaChat !== undefined) {
+      const prompt = lang() === "vi"
+        ? "/solomon create Giúp mình thiết kế và cài đặt workflow Solomon đầu tiên phù hợp với công việc của mình."
+        : "/solomon create Help me design and install my first Solomon workflow tailored to my work.";
+      const sent = sendChatPrompt(prompt);
+      showToast(tr(sent ? "chat_prompt_sent" : "no_chat_surface"));
+      return;
+    }
     if (el.dataset.openCanvas !== undefined) {
       const team = effectiveTeam();
-      if (team) {
-        draft = cloneTeamForCanvas(team);
-        selectedNodeId = draft.agents[0]?.id || "__workflow__";
-      }
+      draft = team ? cloneTeamForCanvas(team) : makeBlankWorkflowDraft();
+      selectedNodeId = draft.agents[0]?.id || "__workflow__";
       openPopover = null;
       activeView = "canvas";
       stopPoll();
@@ -3626,10 +3767,8 @@
           payload.teams = res.structuredContent.teams;
           payload.settings = res.structuredContent.settings;
           const next = payload.teams.find(t => t.id === el.dataset.delTeam) || payload.teams[0];
-          if (next) {
-            draft = cloneTeamForCanvas(next);
-            selectedNodeId = draft.agents[0]?.id || "__workflow__";
-          }
+          draft = next ? cloneTeamForCanvas(next) : makeBlankWorkflowDraft();
+          selectedNodeId = draft.agents[0]?.id || "__workflow__";
           showToast(res.content?.[0]?.text || "OK");
         }
       } catch (err) { showToast(String(err.message || err), true); }

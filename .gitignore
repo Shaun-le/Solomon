@@ -4,3 +4,6 @@ server/
 .DS_Store
 *.log
 *.mcpb
+*.bak
+.env
+.env.*

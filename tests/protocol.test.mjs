@@ -61,8 +61,10 @@ test("MCP protocol exposes tools, prompts, smart instructions, and valid MCP App
 
     const prompts = await proto.handleMessage({ jsonrpc: "2.0", id: 4, method: "prompts/list" });
     assert.equal(prompts.result.prompts[0].name, "solomon");
+    assert.ok(prompts.result.prompts.some((p) => p.name === "create-workflow"));
     assert.ok(prompts.result.prompts.some((p) => p.name === "studio"));
     assert.ok(prompts.result.prompts.some((p) => p.name === "debate"));
+    assert.match(init.result.instructions, /ZERO PRE-INSTALLED WORKFLOWS/);
     assert.match(init.result.instructions, /SLASH COMMANDS \(`\/solomon`\)/);
 
     const slashPrompt = await proto.handleMessage({
@@ -71,8 +73,28 @@ test("MCP protocol exposes tools, prompts, smart instructions, and valid MCP App
       method: "prompts/get",
       params: { name: "solomon", arguments: { command: "debate Node vs Go" } },
     });
-    assert.match(slashPrompt.result.messages[0].content.text, /devils-council/);
+    assert.match(slashPrompt.result.messages[0].content.text, /mode="debate"/);
+    assert.match(slashPrompt.result.messages[0].content.text, /custom_agents/);
     assert.match(slashPrompt.result.messages[0].content.text, /Node vs Go/);
+
+    // Fresh install has 0 workflows; summon_stage without custom_agents returns actionable error
+    const emptyTeams = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "list_teams", arguments: {} },
+    });
+    assert.equal(emptyTeams.result.structuredContent.teams.length, 0);
+
+    const noTeamErr = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "summon_stage", arguments: { goal: "Missing team check" } },
+    });
+    assert.equal(noTeamErr.result.isError, true);
+    assert.match(noTeamErr.result.content[0].text, /custom_agents/);
+    assert.match(noTeamErr.result.content[0].text, /save_team/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -118,17 +140,62 @@ test("stdio server handles end-to-end JSON-RPC session", async () => {
     const r1 = await sendAndWait({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, 1);
     assert.equal(r1.result.serverInfo.name, "solomon");
 
+    // With zero pre-installed workflows, ad-hoc custom_agents works immediately over stdio
     const r2 = await sendAndWait(
       {
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "summon_stage", arguments: { goal: "Test stdio stage", team_id: "quick-trio" } },
+        params: {
+          name: "summon_stage",
+          arguments: {
+            goal: "Test stdio stage",
+            custom_agents: [
+              { id: "analyst", name: "Analyst", role: "Analyst", prompt: "Analyze the goal." },
+              { id: "critic", name: "Critic", role: "Critic", prompt: "Critique the analysis." },
+            ],
+          },
+        },
       },
       2
     );
-    assert.equal(r2.result.structuredContent.run.team.id, "quick-trio");
+    assert.equal(r2.result.structuredContent.run.team.id, "ad-hoc");
     assert.equal(r2.result.structuredContent.current_brief.agent_id, "analyst");
+
+    // Creating a workflow via chat (save_team) makes it the default for subsequent summon_stage calls
+    const r3 = await sendAndWait(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "save_team",
+          arguments: {
+            id: "my-trio",
+            name: "My Trio",
+            mode: "pipeline",
+            agents: [
+              { id: "planner", name: "Planner", role: "Planner", prompt: "Plan the work." },
+              { id: "reviewer", name: "Reviewer", role: "Reviewer", prompt: "Review the plan." },
+            ],
+          },
+        },
+      },
+      3
+    );
+    assert.equal(r3.result.structuredContent.team.id, "my-trio");
+
+    const r4 = await sendAndWait(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "summon_stage", arguments: { goal: "Run saved default workflow" } },
+      },
+      4
+    );
+    assert.equal(r4.result.structuredContent.run.team.id, "my-trio");
+    assert.equal(r4.result.structuredContent.current_brief.agent_id, "planner");
 
     child.stdin.end();
     await new Promise((resolve) => child.on("exit", resolve));
@@ -149,8 +216,14 @@ test("StageEngine syncDisk reloads live updates written by a separate MCP proces
     // Before any run exists
     assert.equal(webEngine.getAppPayload().run, null);
 
-    // Codex CLI process starts a run
-    const { run } = cliEngine.startRun({ goal: "Compare Bun and Node", team_id: "quick-trio" });
+    // Codex CLI process starts an ad-hoc run (no pre-installed workflow needed)
+    const { run } = cliEngine.startRun({
+      goal: "Compare Bun and Node",
+      custom_agents: [
+        { id: "analyst", name: "Analyst", role: "Analyst", prompt: "Analyze Bun vs Node." },
+        { id: "critic", name: "Critic", role: "Critic", prompt: "Critique the tradeoffs." },
+      ],
+    });
     const snap1 = webEngine.getAppPayload();
     assert.equal(snap1.run.run_id, run.run_id);
     assert.equal(snap1.run.status, "running");

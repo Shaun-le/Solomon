@@ -13,10 +13,39 @@ function makeEngine() {
   return { dir, store, engine };
 }
 
+const TRIO_AGENTS = [
+  { id: "analyst", name: "Phân tích", role: "Analyst", prompt: "Phân tích yêu cầu." },
+  { id: "critic", name: "Phản biện", role: "Critic", prompt: "Chỉ ra rủi ro và điểm yếu." },
+  { id: "synthesizer", name: "Tổng hợp", role: "Synthesizer", prompt: "Tổng hợp phương án cuối." },
+];
+
+const CRITIC_LOOP_AGENTS = [
+  { id: "writer", name: "Tác giả", role: "Writer", prompt: "Viết bản thảo hoàn chỉnh." },
+  { id: "judge", name: "Giám khảo", role: "Judge", is_critic: true, prompt: "Chấm điểm khắt khe." },
+];
+
+const ROUTER_AGENTS = [
+  { id: "lead", name: "Lead", role: "Coordinator", prompt: "Chọn chuyên gia phù hợp." },
+  { id: "researcher", name: "Nghiên cứu", role: "Researcher", prompt: "Nghiên cứu nền tảng." },
+  { id: "strategist", name: "Chiến lược", role: "Strategist", prompt: "Hoạch định chiến lược." },
+  { id: "engineer", name: "Kỹ thuật", role: "Engineer", prompt: "Giải pháp kỹ thuật." },
+  { id: "critic", name: "Kiểm định", role: "Auditor", prompt: "Soi rủi ro." },
+];
+
+const CODE_SQUAD_AGENTS = [
+  { id: "architect", name: "Kiến trúc sư", role: "Architect", approval_after: true, prompt: "Thiết kế kiến trúc." },
+  { id: "builder", name: "Lập trình viên", role: "Engineer", verify_after: ["code_syntax"], prompt: "Triển khai code." },
+  { id: "reviewer", name: "QA & Bảo mật", role: "Reviewer", prompt: "Soi bug và bảo mật." },
+];
+
 test("pipeline mode runs sequential handoffs and live speech", () => {
   const { dir, engine } = makeEngine();
   try {
-    const s0 = engine.startRun({ goal: "Thiết kế chiến lược ra mắt sản phẩm", team_id: "quick-trio" });
+    const s0 = engine.startRun({
+      goal: "Thiết kế chiến lược ra mắt sản phẩm",
+      mode: "pipeline",
+      custom_agents: TRIO_AGENTS,
+    });
     assert.equal(s0.run.status, "running");
     assert.equal(s0.brief.agent_id, "analyst");
 
@@ -58,7 +87,12 @@ test("pipeline mode runs sequential handoffs and live speech", () => {
 test("critic_loop repeats until target score or max_rounds and retains highest-scoring draft", () => {
   const { dir, engine } = makeEngine();
   try {
-    const start = engine.startRun({ goal: "Viết landing page cho Solomon", team_id: "critic-loop" });
+    const start = engine.startRun({
+      goal: "Viết landing page cho Solomon",
+      mode: "critic_loop",
+      loop: { max_rounds: 3, target_score: 8.5 },
+      custom_agents: CRITIC_LOOP_AGENTS,
+    });
     const runId = start.run.run_id;
     assert.equal(start.brief.agent_id, "writer");
     assert.equal(start.brief.round, 1);
@@ -92,7 +126,11 @@ test("critic_loop repeats until target score or max_rounds and retains highest-s
 test("auto_router summons only chosen specialists and skips the rest", () => {
   const { dir, engine } = makeEngine();
   try {
-    const start = engine.startRun({ goal: "Tối ưu hiệu năng WebSocket", team_id: "smart-router" });
+    const start = engine.startRun({
+      goal: "Tối ưu hiệu năng WebSocket",
+      mode: "auto_router",
+      custom_agents: ROUTER_AGENTS,
+    });
     const runId = start.run.run_id;
     assert.equal(start.brief.phase, "route");
 
@@ -124,7 +162,11 @@ test("auto_router summons only chosen specialists and skips the rest", () => {
 test("approval gate supports revise with feedback and then approve", () => {
   const { dir, engine } = makeEngine();
   try {
-    const start = engine.startRun({ goal: "Xây hệ thống plugin mới", team_id: "code-squad" });
+    const start = engine.startRun({
+      goal: "Xây hệ thống plugin mới",
+      mode: "pipeline",
+      custom_agents: CODE_SQUAD_AGENTS,
+    });
     const runId = start.run.run_id;
 
     // Architect has approval_after: true
@@ -159,11 +201,17 @@ test("approval gate supports revise with feedback and then approve", () => {
 });
 
 test("staged ready mode supports manual Run, Canvas team sync, and Stop", () => {
-  const { dir, engine } = makeEngine();
+  const { dir, store, engine } = makeEngine();
   try {
+    const saved = store.saveTeam({
+      id: "my-trio",
+      name: "My Trio",
+      mode: "pipeline",
+      agents: TRIO_AGENTS,
+    });
     const staged = engine.startRun({
       goal: "Khảo sát thị trường game indie 2026",
-      team_id: "quick-trio",
+      team_id: saved.id,
       outfit: "xmas",
       auto_start: false,
     });
