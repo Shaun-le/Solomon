@@ -20,6 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ANTIGRAVITY_RULES_MD } from "./install-antigravity.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
@@ -105,6 +106,11 @@ function syncSkillFile(repoRoot = root, { host = process.env.SOLOMON_HOST } = {}
         path.join(agyPluginDir, "skills", "solomon", "SKILL.md"),
         srcContent,
         "Antigravity /solomon skill"
+      );
+      writeIfChanged(
+        path.join(agyPluginDir, "rules", "AGENTS.md"),
+        ANTIGRAVITY_RULES_MD,
+        "Antigravity rules"
       );
       const iconSrc = path.join(repoRoot, "icon.png");
       if (fs.existsSync(iconSrc)) {
@@ -193,9 +199,17 @@ export function autoSyncRepo({
   return result;
 }
 
-const isDirectRun =
-  Boolean(process.argv[1]) &&
-  fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+function sameRealPath(a, b) {
+  try {
+    const realA = fs.realpathSync(a);
+    const realB = fs.realpathSync(b);
+    return process.platform === "win32" ? realA.toLowerCase() === realB.toLowerCase() : realA === realB;
+  } catch {
+    return false;
+  }
+}
+
+const isDirectRun = Boolean(process.argv[1]) && sameRealPath(process.argv[1], fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   autoSyncRepo();

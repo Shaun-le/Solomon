@@ -190,18 +190,16 @@ function buildWrapperHtml({ dataDir }) {
     min-height: 0;
     display: flex;
     justify-content: center;
+    align-items: flex-start;
     padding: 14px;
     overflow: auto;
   }
   iframe {
     width: 100%;
-    max-width: 1120px;
-    height: 100%;
-    min-height: 520px;
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    background: var(--panel);
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.06);
+    max-width: 976px;
+    height: 260px;
+    border: 0;
+    background: transparent;
   }
   .prompt-bar {
     display: none;
@@ -322,7 +320,15 @@ function buildWrapperHtml({ dataDir }) {
       return;
     }
 
-    if (m.method === "ui/notifications/initialized" || m.method === "ui/notifications/size-changed") {
+    if (m.method === "ui/notifications/initialized") {
+      return;
+    }
+
+    if (m.method === "ui/notifications/size-changed") {
+      const h = Number(m.params && m.params.height);
+      if (Number.isFinite(h) && h > 0) {
+        frame.style.height = Math.ceil(h) + "px";
+      }
       return;
     }
 

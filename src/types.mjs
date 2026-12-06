@@ -113,6 +113,7 @@ export const TEAM_MODES = [
   "explore_prune",
 ];
 export const AUTO_MODES = ["smart", "always", "manual"];
+export const EXECUTION_MODES = ["auto", "subagent", "inline"];
 export const STAGE_THEMES = ["studio", "arena", "lab", "minimal"];
 export const LANGUAGES = ["vi", "en"];
 
@@ -484,6 +485,7 @@ export function normalizeSettings(raw = {}) {
   const s = raw && typeof raw === "object" ? raw : {};
   return {
     auto_mode: AUTO_MODES.includes(s.auto_mode) ? s.auto_mode : "manual",
+    execution_mode: EXECUTION_MODES.includes(s.execution_mode) ? s.execution_mode : "auto",
     default_team:
       typeof s.default_team === "string" && s.default_team.trim()
         ? slugify(s.default_team, "")

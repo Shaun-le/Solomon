@@ -78,10 +78,12 @@ export class SolomonStore {
     // Env vars act as initial defaults when settings.json hasn't set a field yet.
     const envFallback = {};
     const envAuto = cleanEnvValue(this.env.SOLOMON_AUTO_MODE);
+    const envExec = cleanEnvValue(this.env.SOLOMON_EXECUTION_MODE);
     const envLang = cleanEnvValue(this.env.SOLOMON_LANGUAGE);
     const envTeam = cleanEnvValue(this.env.SOLOMON_DEFAULT_TEAM);
     const envMem = cleanEnvValue(this.env.SOLOMON_MEMORY);
     if (envAuto) envFallback.auto_mode = envAuto;
+    if (envExec) envFallback.execution_mode = envExec;
     if (envLang) envFallback.language = envLang;
     if (envTeam) envFallback.default_team = envTeam;
     if (envMem !== undefined) {
@@ -188,7 +190,13 @@ export class SolomonStore {
   saveRunSnapshot(run) {
     this.ensureDirs();
     const filePath = path.join(this.runsDir, `${run.run_id}.json`);
-    fs.writeFileSync(filePath, JSON.stringify(run, null, 2) + "\n", "utf8");
+    const tmpPath = path.join(
+      this.runsDir,
+      `.${run.run_id}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`
+    );
+    const serialized = JSON.stringify(run, null, 2) + "\n";
+    fs.writeFileSync(tmpPath, serialized, "utf8");
+    fs.renameSync(tmpPath, filePath);
     this.pruneOldRuns();
     try {
       return fs.statSync(filePath).mtimeMs;

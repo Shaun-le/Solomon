@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -46,7 +47,7 @@ test("installAntigravityPlugin writes a compliant Antigravity plugin bundle and 
     // mcp_config.json uses launcher.mjs under server key "stage" (namespaced solomon_stage)
     const mcpConfig = JSON.parse(fs.readFileSync(path.join(pluginDir, "mcp_config.json"), "utf8"));
     assert.ok(mcpConfig.mcpServers.stage);
-    assert.match(mcpConfig.mcpServers.stage.args[0], /scripts\/launcher\.mjs$/);
+    assert.match(mcpConfig.mcpServers.stage.args[0], /scripts[/\\]launcher\.mjs$/);
     assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_AUTO_UPDATE, "true");
 
     // Required bundled assets exist; rules/AGENTS.md has NO YAML frontmatter
@@ -63,7 +64,10 @@ test("installAntigravityPlugin writes a compliant Antigravity plugin bundle and 
     assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_AUTO_MODE, "manual");
     assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_LANGUAGE, "en");
     assert.match(rulesText, /@solomon/);
-    assert.match(rulesText, /Preview before running/);
+    assert.match(rulesText, /Run immediately by default/);
+    assert.match(rulesText, /NEVER call `save_team` automatically/);
+    assert.match(rulesText, /user_confirmed: true/);
+    assert.match(skillText, /NEVER call `save_team` automatically/);
 
     // User customizes language -> re-install preserves SOLOMON_LANGUAGE
     mcpConfig.mcpServers.stage.env.SOLOMON_LANGUAGE = "vi";
@@ -73,7 +77,7 @@ test("installAntigravityPlugin writes a compliant Antigravity plugin bundle and 
     const updatedMcp = JSON.parse(fs.readFileSync(path.join(pluginDir, "mcp_config.json"), "utf8"));
     assert.equal(updatedMcp.mcpServers.stage.env.SOLOMON_LANGUAGE, "vi");
     assert.equal(updatedMcp.mcpServers.stage.env.SOLOMON_AUTO_UPDATE, "false");
-    assert.match(updatedMcp.mcpServers.stage.args[0], /server\/index\.mjs$/);
+    assert.match(updatedMcp.mcpServers.stage.args[0], /server[/\\]index\.mjs$/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -148,7 +152,7 @@ test("installCodex registers config.toml with backup and installs $solomon skill
     assert.match(toml, /SOLOMON_HOST = "codex"/);
     assert.match(toml, /SOLOMON_AUTO_MODE = "manual"/);
     assert.match(toml, /SOLOMON_LANGUAGE = "en"/);
-    assert.match(toml, /scripts\/launcher\.mjs/);
+    assert.match(toml, /scripts[/\\\\]+launcher\.mjs/);
     assert.ok(fs.existsSync(path.join(skillDir, "SKILL.md")));
     assert.ok(fs.existsSync(agentsSkillPath));
   } finally {
@@ -172,4 +176,18 @@ test("Codex plugin manifest (.codex-plugin/plugin.json and .mcp.json) is valid",
   const mcpb = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
   assert.equal(mcpb.server.mcp_config.env.SOLOMON_HOST, "claude");
   assert.equal(mcpb.user_config.auto_mode.default, "manual");
+  assert.ok(mcpb.platforms.includes("win32"));
+});
+
+test("scripts/install.sh has valid bash syntax and supports Windows Git Bash paths", () => {
+  const installShPath = path.join(root, "scripts", "install.sh");
+  const scriptText = fs.readFileSync(installShPath, "utf8");
+
+  assert.match(scriptText, /cygpath -m/);
+  assert.match(scriptText, /AppData\/Roaming\/Claude/);
+  assert.match(scriptText, /APPDATA/);
+
+  if (process.platform !== "win32") {
+    execFileSync("bash", ["-n", installShPath], { stdio: "pipe" });
+  }
 });

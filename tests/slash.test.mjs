@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildSlashPromptMessage, parseSolomonCommand } from "../src/slash.mjs";
 
-test("parseSolomonCommand routes /solomon, @solomon, $solomon with preview-first default (auto_start: false)", () => {
+test("parseSolomonCommand routes /solomon, @solomon, $solomon with immediate-run default (auto_start: true)", () => {
   assert.deepEqual(parseSolomonCommand(""), { action: "help" });
   assert.deepEqual(parseSolomonCommand("/solomon"), { action: "help" });
   assert.deepEqual(parseSolomonCommand("@solomon"), { action: "help" });
@@ -22,55 +22,55 @@ test("parseSolomonCommand routes /solomon, @solomon, $solomon with preview-first
     description: "Writer and Editor loop",
   });
 
-  // Preview-first by default (`auto_start: false`)
+  // Immediate execution by default (`auto_start: true`)
   assert.deepEqual(parseSolomonCommand("/solomon Thiết kế API auth"), {
     action: "summon",
     goal: "Thiết kế API auth",
-    auto_start: false,
+    auto_start: true,
   });
 
   assert.deepEqual(parseSolomonCommand("@solomon Thiết kế API auth"), {
     action: "summon",
     goal: "Thiết kế API auth",
-    auto_start: false,
+    auto_start: true,
   });
 
   assert.deepEqual(parseSolomonCommand("/solomon debate Node hay Go?"), {
     action: "summon",
     mode: "debate",
     goal: "Node hay Go?",
-    auto_start: false,
+    auto_start: true,
   });
 
   assert.deepEqual(parseSolomonCommand("loop Viết lại trang chủ"), {
     action: "summon",
     mode: "critic_loop",
     goal: "Viết lại trang chủ",
-    auto_start: false,
+    auto_start: true,
   });
 
   assert.deepEqual(parseSolomonCommand("/solomon graph Analyze market and competitors"), {
     action: "summon",
     mode: "graph",
     goal: "Analyze market and competitors",
-    auto_start: false,
+    auto_start: true,
   });
 
   assert.deepEqual(parseSolomonCommand("/solomon router Optimize database queries"), {
     action: "summon",
     mode: "auto_router",
     goal: "Optimize database queries",
-    auto_start: false,
+    auto_start: true,
   });
 
   assert.deepEqual(parseSolomonCommand("/solomon @my-custom-squad Phân tích thị trường"), {
     action: "summon",
     team_id: "my-custom-squad",
     goal: "Phân tích thị trường",
-    auto_start: false,
+    auto_start: true,
   });
 
-  // Explicit immediate execution opt-in via `now` / `run`
+  // Explicit immediate execution alias via `now` / `run`
   assert.deepEqual(parseSolomonCommand("/solomon now Thiết kế API auth"), {
     action: "summon",
     goal: "Thiết kế API auth",
@@ -83,6 +83,7 @@ test("parseSolomonCommand routes /solomon, @solomon, $solomon with preview-first
     auto_start: true,
   });
 
+  // Explicit preview-before-run opt-in via `plan`
   assert.deepEqual(parseSolomonCommand("/solomon plan @my-squad Kiến trúc microservices"), {
     action: "summon",
     team_id: "my-squad",
@@ -126,7 +127,7 @@ test("parseSolomonCommand routes /solomon, @solomon, $solomon with preview-first
     action: "summon",
     mode: "explore_prune",
     goal: "Thiết kế cache phân tán",
-    auto_start: false,
+    auto_start: true,
   });
 
   // Bare mode with no goal routes to chat workflow creation for that mode
@@ -138,21 +139,22 @@ test("parseSolomonCommand routes /solomon, @solomon, $solomon with preview-first
     action: "summon",
     mode: "debate",
     goal: "Postgres vs SQLite",
-    auto_start: false,
+    auto_start: true,
   });
   assert.deepEqual(parseSolomonCommand("$solomon studio"), { action: "studio" });
 });
 
-test("buildSlashPromptMessage generates preview-first MCP instructions for empty & populated workflow stores", () => {
+test("buildSlashPromptMessage generates immediate-run MCP instructions by default and preview for /solomon plan", () => {
   const createMsg = buildSlashPromptMessage("/solomon create 3-agent PR review workflow");
   assert.match(createMsg, /save_team/);
   assert.match(createMsg, /3-agent PR review workflow/);
 
   const adHocGoal = buildSlashPromptMessage("@solomon Design a rate limiter", []);
   assert.match(adHocGoal, /custom_agents/);
-  assert.match(adHocGoal, /auto_start=false/);
-  assert.match(adHocGoal, /do NOT run `step_complete` yet/i);
-  assert.match(adHocGoal, /save_team/);
+  assert.match(adHocGoal, /auto_start=true/);
+  assert.match(adHocGoal, /immediately execute every agent turn directly via `step_complete`/i);
+  assert.match(adHocGoal, /NEVER call `save_team` automatically/);
+  assert.match(adHocGoal, /user_confirmed: true/);
 
   const immediateGoal = buildSlashPromptMessage("/solomon now Design a rate limiter", []);
   assert.match(immediateGoal, /auto_start=true/);
@@ -161,7 +163,7 @@ test("buildSlashPromptMessage generates preview-first MCP instructions for empty
     { id: "eng-squad", name: "Engineering Squad", mode: "pipeline" },
   ]);
   assert.match(withInstalled, /summon_stage/);
-  assert.match(withInstalled, /auto_start=false/);
+  assert.match(withInstalled, /auto_start=true/);
   assert.doesNotMatch(withInstalled, /No workflows are installed yet/);
 
   const debateMsg = buildSlashPromptMessage("/solomon debate Có nên tách monolith?", []);
@@ -172,6 +174,7 @@ test("buildSlashPromptMessage generates preview-first MCP instructions for empty
 
   const planMsg = buildSlashPromptMessage("/solomon plan Tạo spec tính năng", []);
   assert.match(planMsg, /auto_start=false/);
+  assert.match(planMsg, /do NOT run `step_complete` yet/i);
 
   const studioMsg = buildSlashPromptMessage("/solomon studio");
   assert.match(studioMsg, /open_studio/);

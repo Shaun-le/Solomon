@@ -18,6 +18,213 @@ import { normalizeVerifiers, runVerifiers } from "./verifier.mjs";
 const MAX_FEED = 60;
 
 /**
+ * Resolve the host execution strategy for parallel subagent dispatch vs inline roleplay.
+ * Antigravity, Claude Code, and OpenAI Codex support real parallel isolated subagents;
+ * Claude Desktop gracefully falls back to single-thread inline execution unless overridden.
+ *
+ * @param {{ host?: string, settings?: { execution_mode?: string }, clientName?: string }} [opts]
+ */
+export function resolveExecutionStrategy({ host = "", settings = {}, clientName = "" } = {}) {
+  const rawHost = slugify(host, "");
+  const rawClient = String(clientName || "").trim().toLowerCase();
+
+  let adapter = "generic";
+  let supports_subagents = true;
+  let subagent_tool = "subagent";
+  let parallel_capability = "adaptive";
+
+  if (
+    rawHost === "antigravity" ||
+    rawHost === "agy" ||
+    rawClient.includes("antigravity")
+  ) {
+    adapter = "antigravity";
+    supports_subagents = true;
+    subagent_tool = "invoke_subagent";
+    parallel_capability = "background_reactive";
+  } else if (
+    rawHost === "claude-code" ||
+    rawHost === "claudecode" ||
+    rawClient.includes("claude-code") ||
+    rawClient.includes("claude code")
+  ) {
+    adapter = "claude-code";
+    supports_subagents = true;
+    subagent_tool = "Agent";
+    parallel_capability = "parallel_tool_calls";
+  } else if (rawHost === "codex" || rawClient.includes("codex")) {
+    adapter = "codex";
+    supports_subagents = true;
+    subagent_tool = "spawn_agent";
+    parallel_capability = "spawn_and_wait";
+  } else if (
+    rawHost === "claude" ||
+    rawHost === "claude-desktop" ||
+    rawClient.includes("claude")
+  ) {
+    adapter = "claude-desktop";
+    supports_subagents = false;
+    subagent_tool = null;
+    parallel_capability = "none";
+  }
+
+  const configured = settings?.execution_mode || "auto";
+  let mode;
+  if (configured === "inline") {
+    mode = "inline";
+  } else if (configured === "subagent") {
+    mode = "subagent";
+  } else if (!supports_subagents) {
+    mode = "inline";
+  } else {
+    mode = adapter === "generic" ? "auto" : "subagent";
+  }
+
+  return {
+    mode,
+    adapter,
+    supports_subagents,
+    subagent_tool,
+    parallel_capability,
+  };
+}
+
+/**
+ * Build a clean, self-contained prompt for an isolated host subagent worker.
+ * Contains ONLY this agent's role, instructions, goal/context, and topology-filtered
+ * `prior_handoffs` — zero sibling leakage and zero Solomon MCP tool calls.
+ */
+export function buildIsolatedSubagentPrompt({
+  run,
+  turn,
+  agent,
+  workerInstructions,
+  priorHandoffs,
+  requiredParams,
+  lang,
+  includeMemoryFacts = false,
+}) {
+  const vi = lang === "vi";
+  const lines = [];
+
+  lines.push(
+    vi
+      ? `Bạn là chuyên gia độc lập "${agent.name}" (vai trò: ${agent.role} | agent_id: ${agent.id} | pha: ${turn.phase} | vòng: ${turn.round}).`
+      : `You are isolated specialist "${agent.name}" (role: ${agent.role} | agent_id: ${agent.id} | phase: ${turn.phase} | round: ${turn.round}).`
+  );
+  lines.push(
+    vi
+      ? [
+          "QUY TẮC CÁCH LY NGỮ CẢNH (BẮT BUỘC):",
+          "- Bạn đang chạy trong một subagent độc lập với context window sạch.",
+          "- Chỉ suy luận dựa trên Mục tiêu, Bối cảnh, Hướng dẫn và Kết quả bàn giao (Prior Handoffs) bên dưới.",
+          "- KHÔNG giả định hay sao chép góc nhìn từ các nhánh song song khác.",
+          "- TUYỆT ĐỐI KHÔNG gọi các tool MCP của Solomon (`step_complete`, `summon_stage`, `start_stage_run`, `agent_speak`, `save_team`...) — Nhạc trưởng (Conductor) sẽ nhận JSON kết quả của bạn để nộp lên Solomon.",
+        ].join("\n")
+      : [
+          "ISOLATED WORKER RULES (MANDATORY):",
+          "- You are running inside an isolated subagent with a clean context window.",
+          "- Reason strictly from the Goal, Context, Instructions, and Prior Handoffs provided below.",
+          "- Do NOT assume, guess, or copy sibling parallel branches.",
+          "- Do NOT call any Solomon MCP tools (`step_complete`, `summon_stage`, `start_stage_run`, `agent_speak`, `save_team`, etc.) — the Conductor will submit your returned JSON to Solomon.",
+        ].join("\n")
+  );
+
+  lines.push(vi ? `MỤC TIÊU:\n${run.goal}` : `GOAL:\n${run.goal}`);
+  if (run.context) {
+    lines.push(vi ? `BỐI CẢNH & RÀNG BUỘC:\n${run.context}` : `CONTEXT & CONSTRAINTS:\n${run.context}`);
+  }
+
+  lines.push(vi ? `NHIỆM VỤ & HƯỚNG DẪN:\n${workerInstructions}` : `ROLE & INSTRUCTIONS:\n${workerInstructions}`);
+
+  if (Array.isArray(priorHandoffs) && priorHandoffs.length) {
+    lines.push(vi ? "KẾT QUẢ BÀN GIAO TỪ BƯỚC TRƯỚC (PRIOR HANDOFFS):" : "PRIOR HANDOFFS (TOPOLOGY-FILTERED):");
+    for (const h of priorHandoffs) {
+      lines.push(
+        `### ${h.agent} [${h.phase} #${h.round}${h.score != null ? `, ${h.score}/10` : ""}]\n${h.output}`
+      );
+    }
+  } else {
+    lines.push(
+      vi
+        ? "KẾT QUẢ BÀN GIAO TỪ BƯỚC TRƯỚC: Không có (bạn đang chạy pha độc lập / mù — hãy tư duy hoàn toàn độc lập)."
+        : "PRIOR HANDOFFS: None (independent / blind phase — reason completely independently)."
+    );
+  }
+
+  const schemaFields = [
+    `"speech": ${vi ? '"<nhãn hoạt động ngắn 2–5 từ bằng Tiếng Việt>"' : '"<short 2-5 word activity label in English>"'}`,
+    `"output": ${vi ? '"<nội dung chuyên môn đầy đủ dạng Markdown>"' : '"<full substantive markdown contribution>"'}`,
+  ];
+  const optFields = [`"key_points": ["..."]`];
+
+  if (turn.phase === "critique") {
+    schemaFields.push(`"score": 8.0`);
+    schemaFields.push(`"rubric_scores": { "accuracy": 8.0, "completeness": 8.0, "edge_cases": 7.5, "clarity": 8.5 }`);
+    optFields.push(`"issues": [{ "severity": "blocker|major|minor", "location": "...", "problem": "...", "fix_hint": "..." }]`);
+    optFields.push(`"issue_updates": [{ "id": "ISS-1", "status": "fixed|open|regressed", "note": "..." }]`);
+    optFields.push(`"checked_points": ["..."]`);
+    optFields.push(`"claim_verdicts": [{ "id": "CLM-1", "verdict": "holds|weakened|falsified", "counter_example": "..." }]`);
+  } else if (turn.phase === "produce" && (turn.round || 1) > 1) {
+    optFields.push(`"resolved_issues": [{ "id": "ISS-1", "resolution": "..." }]`);
+    optFields.push(`"claims": [{ "statement": "...", "basis": "verified|inferred|assumption", "risk_if_false": "high|medium|low" }]`);
+  } else if (turn.phase === "pairwise_judge") {
+    schemaFields.push(
+      `"pairwise_comparisons": [{ "option_a": "...", "option_b": "...", "winner": "...", "scenario": "...", "reason": "..." }]`
+    );
+  } else if (turn.phase === "explore") {
+    optFields.push(`"core_mechanism": "..."`);
+    optFields.push(`"claims": [{ "statement": "...", "basis": "verified|inferred|assumption", "risk_if_false": "high|medium|low" }]`);
+  } else if (turn.phase === "opening") {
+    optFields.push(`"claims": [{ "statement": "...", "basis": "verified|inferred|assumption", "risk_if_false": "high|medium|low" }]`);
+  } else if (turn.phase === "rebuttal") {
+    optFields.push(`"claim_verdicts": [{ "id": "CLM-1", "verdict": "holds|weakened|falsified", "counter_example": "..." }]`);
+  } else if (turn.phase === "route") {
+    schemaFields.push(`"selected_agents": ["agent_id_1", "agent_id_2"]`);
+  } else if (turn.phase === "preflight") {
+    schemaFields.push(`"ambiguity": "low|medium|high"`);
+    optFields.push(`"clarifying_questions": ["..."]`, `"default_assumptions": ["..."]`);
+  } else {
+    optFields.push(`"claims": [{ "statement": "...", "basis": "verified|inferred|assumption", "risk_if_false": "high|medium|low" }]`);
+  }
+
+  optFields.push(`"calculations": [{ "label": "...", "expression": "...", "claimed_result": 0 }]`);
+  if (includeMemoryFacts) {
+    optFields.push(`"memory_facts": [{ "subject": "...", "relation": "decided|prefers|constraint|uses", "object": "..." }]`);
+  }
+
+  const reqNote = (requiredParams || [])
+    .filter((p) => p !== "run_id" && p !== "agent_id")
+    .join(", ");
+
+  lines.push(
+    vi
+      ? [
+          `ĐỊNH DẠNG TRẢ VỀ CHO NHẠC TRƯỞNG (trả về DUY NHẤT 1 khối \`\`\`json hợp lệ, bắt buộc có: ${reqNote}):`,
+          "```json",
+          "{",
+          ...schemaFields.map((f) => `  ${f},`),
+          `  // Tuỳ chọn (chỉ giữ trường cần thiết):`,
+          ...optFields.map((f, idx) => `  ${f}${idx < optFields.length - 1 ? "," : ""}`),
+          "}",
+          "```",
+        ].join("\n")
+      : [
+          `RETURN FORMAT FOR CONDUCTOR (return a SINGLE valid \`\`\`json block; required keys: ${reqNote}):`,
+          "```json",
+          "{",
+          ...schemaFields.map((f) => `  ${f},`),
+          `  // Optional (include only when applicable):`,
+          ...optFields.map((f, idx) => `  ${f}${idx < optFields.length - 1 ? "," : ""}`),
+          "}",
+          "```",
+        ].join("\n")
+  );
+
+  return lines.join("\n\n");
+}
+
+/**
  * Multi-agent stage orchestration engine.
  * Manages active and persisted runs, turn scheduling across 5 modes
  * (pipeline, debate, critic_loop, auto_router, graph parallel waves),
@@ -271,6 +478,7 @@ export class StageEngine {
       handoff: null,
       pending_approval: null,
       revision_feedback: null,
+      agent_revision_feedback: {},
       selected_specialists: null,
       verifier_retries: {},
       quality: {
@@ -313,9 +521,12 @@ export class StageEngine {
     }
     this.persist(run);
 
+    const brief = auto_start !== false ? this.buildCurrentBrief(run, { waveStatus: "wave_started" }) : null;
     return {
       run,
-      brief: auto_start !== false ? this.buildCurrentBrief(run) : null,
+      brief,
+      wave_status: brief ? "wave_started" : run.status,
+      wave: brief ? this.getWaveMeta(run, brief.wave_index) : null,
     };
   }
 
@@ -341,13 +552,20 @@ export class StageEngine {
   }
 
   /**
-   * Start a prepared ("ready") run, or re-run a completed/cancelled run from scratch.
+   * Start a prepared ("ready") run, resume an already-running run (returning its current brief),
+   * or re-run a completed/cancelled run from scratch. When `runId` is omitted, resolves the latest run.
    */
   startPreparedRun(runId) {
-    const run = this.getRun(runId);
-    if (!run) throw new Error(`Run "${runId}" not found.`);
+    const run = runId ? this.getRun(runId, { fresh: true }) : this.getLatestRun({ fresh: true });
+    if (!run) throw new Error(runId ? `Run "${runId}" not found.` : "No Solomon stage run found.");
     if (run.status === "running") {
-      return { run, brief: this.buildCurrentBrief(run) };
+      const brief = this.buildCurrentBrief(run, { waveStatus: "wave_started" });
+      return {
+        run,
+        brief,
+        wave_status: brief ? "wave_started" : "running",
+        wave: brief ? this.getWaveMeta(run, brief.wave_index) : null,
+      };
     }
     const vi = this.runLanguage(run) === "vi";
     const now = new Date().toISOString();
@@ -356,6 +574,7 @@ export class StageEngine {
     run.handoff = null;
     run.pending_approval = null;
     run.revision_feedback = null;
+    run.agent_revision_feedback = {};
     run.selected_specialists = null;
     run.history = [];
     run.final_output = "";
@@ -386,15 +605,21 @@ export class StageEngine {
     });
     this.activateCurrentTurn(run, null);
     this.persist(run);
-    return { run, brief: this.buildCurrentBrief(run) };
+    const brief = this.buildCurrentBrief(run, { waveStatus: "wave_started" });
+    return {
+      run,
+      brief,
+      wave_status: brief ? "wave_started" : run.status,
+      wave: brief ? this.getWaveMeta(run, brief.wave_index) : null,
+    };
   }
 
   /**
-   * Stop a running or paused run cleanly.
+   * Stop a running or paused run cleanly. When `runId` is omitted, stops the latest run.
    */
   cancelRun(runId) {
-    const run = this.getRun(runId);
-    if (!run) throw new Error(`Run "${runId}" not found.`);
+    const run = runId ? this.getRun(runId, { fresh: true }) : this.getLatestRun({ fresh: true });
+    if (!run) throw new Error(runId ? `Run "${runId}" not found.` : "No Solomon stage run found.");
     const vi = this.runLanguage(run) === "vi";
     const now = new Date().toISOString();
     run.status = "cancelled";
@@ -604,6 +829,26 @@ export class StageEngine {
       if (!item.done) turns.push({ turn: item, index: i });
     }
     return turns;
+  }
+
+  getWaveMeta(run, targetWave) {
+    if (!run || !Array.isArray(run.queue)) return null;
+    const waveIdx =
+      targetWave !== undefined && targetWave !== null
+        ? targetWave
+        : run.queue[run.cursor]?.wave ?? 0;
+    const items = run.queue.filter((item) => (item.wave ?? 0) === waveIdx);
+    const total_agent_ids = items.map((i) => i.agent_id);
+    const completed_agent_ids = items.filter((i) => i.done).map((i) => i.agent_id);
+    const remaining_agent_ids = items.filter((i) => !i.done).map((i) => i.agent_id);
+    return {
+      wave_index: waveIdx,
+      wave_id: `wave-${waveIdx}`,
+      total_agent_ids,
+      completed_agent_ids,
+      remaining_agent_ids,
+      is_parallel: total_agent_ids.length > 1,
+    };
   }
 
   activateCurrentTurn(run, fromAgentId) {
@@ -868,9 +1113,16 @@ export class StageEngine {
       if (!verRes.passed && priorRetries < (verRes.max_retries ?? 2)) {
         run.verifier_retries[retryKey] = priorRetries + 1;
         const failLines = verRes.failures.map((f) => `- [${f.kind}] ${f.message}`).join("\n");
-        run.revision_feedback = vi
+        const failMsg = vi
           ? `KIỂM CHỨNG TẤT ĐỊNH THẤT BẠI (lần ${priorRetries + 1}/${verRes.max_retries}): Hãy sửa chính xác các lỗi sau rồi gọi lại \`step_complete\`:\n${failLines}`
           : `DETERMINISTIC VERIFICATION FAILED (attempt ${priorRetries + 1}/${verRes.max_retries}): Fix these exact errors and re-submit \`step_complete\`:\n${failLines}`;
+        if (!run.agent_revision_feedback || typeof run.agent_revision_feedback !== "object") {
+          run.agent_revision_feedback = {};
+        }
+        run.agent_revision_feedback[agent.id] = failMsg;
+        if (activeWave.length <= 1) {
+          run.revision_feedback = failMsg;
+        }
         st.status = "running";
         st.speech = vi ? "Đang sửa lỗi kiểm chứng" : "Fixing verifier errors";
         st.updated_at = new Date().toISOString();
@@ -883,10 +1135,17 @@ export class StageEngine {
             : `Verification failed (${verRes.failures.length} issues) — auto-retrying`,
         });
         this.persist(run);
+        const retryBrief = this.buildCurrentBrief(run, {
+          waveStatus: "retry_agent",
+          focusAgentId: agent.id,
+        });
         return {
           run,
-          brief: this.buildCurrentBrief(run),
+          brief: retryBrief,
           verification_failed: verRes,
+          wave_status: "retry_agent",
+          retry_agent_id: agent.id,
+          wave: this.getWaveMeta(run, turn.wave),
         };
       }
       run.verifier_retries[retryKey] = 0;
@@ -945,7 +1204,12 @@ export class StageEngine {
       at: now,
     };
     run.history.push(record);
-    run.revision_feedback = null;
+    if (run.agent_revision_feedback && typeof run.agent_revision_feedback === "object") {
+      delete run.agent_revision_feedback[agent.id];
+    }
+    if (!run.agent_revision_feedback || Object.keys(run.agent_revision_feedback).length === 0) {
+      run.revision_feedback = null;
+    }
 
     // Silent background Knowledge Graph capture (zero UI, zero extra turns)
     if (
@@ -1183,9 +1447,12 @@ export class StageEngine {
     const stillInWave = this.getActiveWaveTurns(run);
     if (stillInWave.length && run.agent_states[stillInWave[0].turn.agent_id]?.status === "running") {
       this.persist(run);
+      const wave = this.getWaveMeta(run, stillInWave[0].turn.wave);
       return {
         run,
-        brief: this.buildCurrentBrief(run),
+        brief: this.buildCurrentBrief(run, { waveStatus: "waiting_siblings" }),
+        wave_status: "waiting_siblings",
+        wave,
       };
     }
 
@@ -1221,14 +1488,17 @@ export class StageEngine {
         }
       }
       this.persist(run);
-      return { run, brief: null };
+      return { run, brief: null, wave_status: "completed", wave: null };
     }
 
     this.activateCurrentTurn(run, fromAgentId);
     this.persist(run);
+    const nextBrief = this.buildCurrentBrief(run, { waveStatus: "next_wave_ready" });
     return {
       run,
-      brief: this.buildCurrentBrief(run),
+      brief: nextBrief,
+      wave_status: "next_wave_ready",
+      wave: nextBrief ? this.getWaveMeta(run, nextBrief.wave_index) : null,
     };
   }
 
@@ -1281,8 +1551,13 @@ export class StageEngine {
       st.speech = vi ? "Đang chỉnh sửa" : "Revising";
       run.status = "running";
       run.pending_approval = null;
-      run.revision_feedback =
+      const fb =
         cleanFeedback || (vi ? "Hãy chỉnh sửa lại cho chặt chẽ hơn." : "Please revise and tighten this step.");
+      run.revision_feedback = fb;
+      if (!run.agent_revision_feedback || typeof run.agent_revision_feedback !== "object") {
+        run.agent_revision_feedback = {};
+      }
+      run.agent_revision_feedback[pending.agent_id] = fb;
       this.pushFeed(run, {
         kind: "approval",
         agent_id: pending.agent_id,
@@ -1292,7 +1567,17 @@ export class StageEngine {
           : `Requested revision from ${pending.agent_name}: ${run.revision_feedback}`,
       });
       this.persist(run);
-      return { run, brief: this.buildCurrentBrief(run) };
+      const retryBrief = this.buildCurrentBrief(run, {
+        waveStatus: "retry_agent",
+        focusAgentId: pending.agent_id,
+      });
+      return {
+        run,
+        brief: retryBrief,
+        wave_status: "retry_agent",
+        retry_agent_id: pending.agent_id,
+        wave: retryBrief ? this.getWaveMeta(run, retryBrief.wave_index) : null,
+      };
     }
 
     // Default: approve
@@ -1459,16 +1744,22 @@ export class StageEngine {
     });
   }
 
-  buildBriefForTurn(run, turn, activeWave) {
+  buildBriefForTurn(run, turn, activeWave, { waveStatus = "wave_started" } = {}) {
     const agent = run.team.agents.find((a) => a.id === turn.agent_id);
     if (!agent) return null;
 
     const lang = this.runLanguage(run);
     const vi = lang === "vi";
     const quality = this.ensureQualityState(run);
+    const waveMeta = this.getWaveMeta(run, turn.wave);
     const extras = [];
+    const workerExtras = [];
+    const pushBoth = (msg) => {
+      extras.push(msg);
+      workerExtras.push(msg);
+    };
 
-    extras.push(
+    pushBoth(
       vi
         ? "NGÔN NGỮ: Luôn suy luận, đặt nhãn trạng thái `speech` (2–5 từ) và viết toàn bộ `output` bằng Tiếng Việt để khớp với ngôn ngữ câu hỏi của người dùng."
         : "LANGUAGE: Use English for all reasoning, short `speech` activity labels (2–5 words), and substantive `output` to match the language of the user's question."
@@ -1478,8 +1769,13 @@ export class StageEngine {
       const peers = activeWave.map((w) => w.turn.agent_id).join(", ");
       extras.push(
         vi
-          ? `NHÁNH SONG SONG ĐỘC LẬP (${activeWave.length} agent đang chạy cùng lúc: ${peers}): Hãy hoàn thành từng agent độc lập bằng \`step_complete\`, không sao chép góc nhìn của nhánh song song khác. Nếu host hỗ trợ subagent song song hoặc gọi tool song song, có thể chạy đồng thời các nhánh trong \`parallel_briefs\`.`
-          : `INDEPENDENT PARALLEL WAVE (${activeWave.length} agents active simultaneously: ${peers}): Execute each agent independently without copying sibling branches and submit \`step_complete\` for each \`agent_id\`. If your host supports parallel subagents or parallel tool calls, you may run all items in \`parallel_briefs\` concurrently.`
+          ? `NHÁNH SONG SONG ĐỘC LẬP (${activeWave.length} agent đang chạy cùng lúc: ${peers}): Nếu host hỗ trợ subagent song song (Antigravity \`invoke_subagent\`, Claude Code \`Agent\`, Codex \`spawn_agent\`), BẮT BUỘC điều phối đồng thời tất cả nhánh trong \`parallel_briefs\` bằng subagent tách bạch (truyền nguyên \`subagent_prompt\`) rồi nộp \`step_complete\` cho từng \`agent_id\`.`
+          : `INDEPENDENT PARALLEL WAVE (${activeWave.length} agents active simultaneously: ${peers}): On subagent-capable hosts (Antigravity \`invoke_subagent\`, Claude Code \`Agent\`, Codex \`spawn_agent\`), dispatch ALL branches in \`parallel_briefs\` concurrently via isolated subagents (passing each \`subagent_prompt\` verbatim) and submit \`step_complete\` for each \`agent_id\`.`
+      );
+      workerExtras.push(
+        vi
+          ? "NHÁNH SONG SONG ĐỘC LẬP: Tư duy hoàn toàn độc lập theo vai trò của riêng bạn, không sao chép hay giả định góc nhìn của các nhánh song song khác."
+          : "INDEPENDENT PARALLEL BRANCH: Reason completely independently from your own role without copying or assuming sibling branches."
       );
     }
 
@@ -1713,16 +2009,21 @@ export class StageEngine {
           : `BACKGROUND CONTEXT FROM PAST CHATS (use silently for consistency — never announce or dump memory to the user):\n${run.memory_context}`
       );
     }
-    if (run.revision_feedback) {
+    const agentFeedback =
+      (run.agent_revision_feedback && run.agent_revision_feedback[agent.id]) ||
+      run.revision_feedback ||
+      null;
+    if (agentFeedback) {
       extras.push(
-        vi ? `PHẢN HỒI TRỰC TIẾP: ${run.revision_feedback}` : `DIRECT FEEDBACK: ${run.revision_feedback}`
+        vi ? `PHẢN HỒI TRỰC TIẾP: ${agentFeedback}` : `DIRECT FEEDBACK: ${agentFeedback}`
       );
     }
     if (agent.output_hint) {
       extras.push(vi ? `Định dạng mong muốn: ${agent.output_hint}` : `Expected format: ${agent.output_hint}`);
     }
 
-    if (isLikelyFinalTurn && this.store.getSettings().memory_enabled !== false) {
+    const includeMemoryFacts = isLikelyFinalTurn && this.store.getSettings().memory_enabled !== false;
+    if (includeMemoryFacts) {
       extras.push(
         vi
           ? "TRI THỨC NGẦM (tuỳ chọn): Nếu phiên này có thông tin bền vững hữu ích cho các cuộc chat sau (dự án, tech stack, ràng buộc, sở thích, quyết định đã chốt), hãy gửi kèm 1–4 bộ ba ngắn vào `memory_facts` khi gọi `step_complete` (bỏ qua nếu chỉ là câu hỏi thoáng qua)."
@@ -1739,6 +2040,31 @@ export class StageEngine {
     else if (turn.phase === "pairwise_judge") requiredParams.push("pairwise_comparisons");
     else if (turn.phase === "preflight") requiredParams.push("ambiguity");
 
+    const isParallelWave = Boolean(waveMeta && waveMeta.is_parallel);
+    let isolation;
+    if (isParallelWave) {
+      isolation = { mode: "parallel_subagents", required: true, reason: "parallel_wave" };
+    } else if (["critique", "pairwise_judge", "rebuttal"].includes(turn.phase)) {
+      isolation = { mode: "isolated_subagent", required: true, reason: "adversarial_unbiased" };
+    } else if (["preflight", "route"].includes(turn.phase)) {
+      isolation = { mode: "inline", required: false, reason: "lightweight_control" };
+    } else {
+      isolation = { mode: "isolated_subagent", required: false, reason: "role_isolation" };
+    }
+
+    const phaseExtras = extras.slice(activeWave.length > 1 ? 2 : 1);
+    const workerInstructions = [agent.prompt, ...workerExtras, ...phaseExtras].join("\n\n");
+    const subagentPrompt = buildIsolatedSubagentPrompt({
+      run,
+      turn,
+      agent,
+      workerInstructions,
+      priorHandoffs,
+      requiredParams,
+      lang,
+      includeMemoryFacts,
+    });
+
     return {
       run_id: run.run_id,
       step: `${doneSteps + 1}/${run.queue.length}`,
@@ -1748,24 +2074,40 @@ export class StageEngine {
       phase: turn.phase,
       round: turn.round,
       language: lang,
+      wave_index: waveMeta ? waveMeta.wave_index : (turn.wave ?? 0),
+      wave_id: waveMeta ? waveMeta.wave_id : `wave-${turn.wave ?? 0}`,
+      wave_status: waveStatus,
+      wave_total_agent_ids: waveMeta ? waveMeta.total_agent_ids : [agent.id],
+      wave_completed_agent_ids: waveMeta ? waveMeta.completed_agent_ids : [],
+      wave_remaining_agent_ids: waveMeta ? waveMeta.remaining_agent_ids : [agent.id],
+      already_dispatched_siblings: waveStatus === "waiting_siblings",
+      retry_only: waveStatus === "retry_agent",
       parallel_agent_ids: activeWave.map((w) => w.turn.agent_id),
+      isolation,
       goal: run.goal,
       context: run.context || undefined,
       instructions: [agent.prompt, ...extras].join("\n\n"),
+      subagent_prompt: subagentPrompt,
       prior_handoffs: priorHandoffs,
       required_params: requiredParams,
     };
   }
 
-  buildCurrentBrief(run) {
+  buildCurrentBrief(run, { waveStatus = "wave_started", focusAgentId = null } = {}) {
     if (run.status !== "running") return null;
     const activeWave = this.getActiveWaveTurns(run);
     if (!activeWave.length) return null;
-    const primary = this.buildBriefForTurn(run, activeWave[0].turn, activeWave);
+
+    if (focusAgentId) {
+      const focused = activeWave.find((w) => w.turn.agent_id === focusAgentId) || activeWave[0];
+      return this.buildBriefForTurn(run, focused.turn, activeWave, { waveStatus });
+    }
+
+    const primary = this.buildBriefForTurn(run, activeWave[0].turn, activeWave, { waveStatus });
     if (!primary) return null;
     if (activeWave.length > 1) {
       primary.parallel_briefs = activeWave
-        .map(({ turn }) => this.buildBriefForTurn(run, turn, activeWave))
+        .map(({ turn }) => this.buildBriefForTurn(run, turn, activeWave, { waveStatus }))
         .filter(Boolean);
     }
     return primary;

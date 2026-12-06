@@ -11,7 +11,7 @@ import { SolomonStore } from "../src/store.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-test("MCP protocol exposes tools, prompts, manual preview-first instructions, and valid MCP App HTML", async () => {
+test("MCP protocol exposes tools, prompts, manual immediate-run instructions, and valid MCP App HTML", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-proto-"));
   try {
     const store = new SolomonStore({ dataDir: dir });
@@ -26,7 +26,7 @@ test("MCP protocol exposes tools, prompts, manual preview-first instructions, an
     });
     assert.equal(init.result.serverInfo.name, "solomon");
     assert.match(init.result.instructions, /AUTO-STAGE MODE = MANUAL \(default\)/);
-    assert.match(init.result.instructions, /PREVIEW-FIRST WORKFLOW/);
+    assert.match(init.result.instructions, /DIRECT STAGE EXECUTION \(DEFAULT\)/);
     assert.match(init.result.instructions, /LANGUAGE MATCHING/);
 
     const listed = await proto.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
@@ -54,6 +54,7 @@ test("MCP protocol exposes tools, prompts, manual preview-first instructions, an
     });
     const html = resRead.result.contents[0].text;
     assert.equal(resRead.result.contents[0].mimeType, STAGE_MIME);
+    assert.equal(resRead.result.contents[0]._meta?.ui?.prefersBorder, false);
     assert.match(html, /ui\/initialize/);
 
     // Verify inline JavaScript inside stage.html parses with zero syntax errors and supports canvas pan/zoom
@@ -64,6 +65,17 @@ test("MCP protocol exposes tools, prompts, manual preview-first instructions, an
     assert.match(html, /zoomCanvasAt/);
     assert.match(html, /is-panning/);
     assert.match(html, /data-save-run-wf/);
+    assert.match(html, /function applyDraftToCurrentRun\(/);
+    assert.match(html, /arg\.user_confirmed = true;/);
+    assert.match(html, /save_wf_decline/);
+    // Canvas Run must NOT silently call saveDraftTeam() on active runs
+    const canvasRunBlock = html.match(/if \(el\.dataset\.canvasRun !== undefined\) \{[\s\S]*?return;\s*\}/);
+    assert.ok(canvasRunBlock, "stage.html must handle data-canvas-run");
+    assert.doesNotMatch(canvasRunBlock[0], /saveDraftTeam\(/);
+    assert.match(canvasRunBlock[0], /applyDraftToCurrentRun\(/);
+    // Ensure iframe auto-resize measures #app content height (never documentElement.scrollHeight which can't shrink)
+    assert.match(html, /function measureContentHeight\(/);
+    assert.doesNotMatch(html, /el\.scrollHeight/);
 
     const prompts = await proto.handleMessage({ jsonrpc: "2.0", id: 4, method: "prompts/list" });
     assert.equal(prompts.result.prompts[0].name, "solomon");
@@ -106,7 +118,7 @@ test("MCP protocol exposes tools, prompts, manual preview-first instructions, an
   }
 });
 
-test("stdio server handles end-to-end JSON-RPC session with preview-first summon_stage -> start_stage_run", async () => {
+test("stdio server handles end-to-end JSON-RPC session with immediate-run default and opt-in ready preview", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-stdio-"));
   const entry = fs.existsSync(path.join(root, "server", "index.mjs"))
     ? path.join(root, "server", "index.mjs")
@@ -147,7 +159,7 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first summon
     const r1 = await sendAndWait({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, 1);
     assert.equal(r1.result.serverInfo.name, "solomon");
 
-    // Default summon_stage opens in `ready` preview state (no immediate execution until Run)
+    // Explicit auto_start: false opens in `ready` preview state (for /solomon plan)
     const r2 = await sendAndWait(
       {
         jsonrpc: "2.0",
@@ -157,6 +169,7 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first summon
           name: "summon_stage",
           arguments: {
             goal: "Test stdio stage in English",
+            auto_start: false,
             custom_agents: [
               { id: "analyst", name: "Analyst", role: "Analyst", prompt: "Analyze the goal." },
               { id: "critic", name: "Critic", role: "Critic", prompt: "Critique the analysis." },
@@ -190,11 +203,11 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first summon
     assert.equal(r2Run.result.structuredContent.current_brief.agent_id, "analyst");
     assert.equal(r2Run.result.structuredContent.current_brief.language, "en");
 
-    // Creating a workflow via chat (save_team) makes it the default for subsequent summon_stage calls
-    const r3 = await sendAndWait(
+    // save_team without explicit user_confirmed: true must be rejected without saving
+    const r3Denied = await sendAndWait(
       {
         jsonrpc: "2.0",
-        id: 3,
+        id: 30,
         method: "tools/call",
         params: {
           name: "save_team",
@@ -211,9 +224,34 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first summon
       },
       4
     );
+    assert.equal(r3Denied.result.isError, true);
+    assert.match(r3Denied.result.content[0].text, /CONFIRMATION REQUIRED|XÁC NHẬN RÕ RÀNG/);
+
+    // Creating a workflow via chat (save_team with user_confirmed: true) makes it the default for subsequent summon_stage calls
+    const r3 = await sendAndWait(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "save_team",
+          arguments: {
+            id: "my-trio",
+            name: "My Trio",
+            mode: "pipeline",
+            user_confirmed: true,
+            agents: [
+              { id: "planner", name: "Planner", role: "Planner", prompt: "Plan the work." },
+              { id: "reviewer", name: "Reviewer", role: "Reviewer", prompt: "Review the plan." },
+            ],
+          },
+        },
+      },
+      5
+    );
     assert.equal(r3.result.structuredContent.team.id, "my-trio");
 
-    // Explicit auto_start: true starts immediately if requested
+    // Default summon_stage (auto_start omitted) starts running immediately with the first turn brief
     const r4 = await sendAndWait(
       {
         jsonrpc: "2.0",
@@ -221,10 +259,10 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first summon
         method: "tools/call",
         params: {
           name: "summon_stage",
-          arguments: { goal: "Run saved default workflow", auto_start: true },
+          arguments: { goal: "Run saved default workflow" },
         },
       },
-      5
+      6
     );
     assert.equal(r4.result.structuredContent.run.team.id, "my-trio");
     assert.equal(r4.result.structuredContent.run.status, "running");
@@ -319,8 +357,30 @@ test("completed run prompts to save unsaved/modified workflows and skips prompt 
     });
     assert.equal(done1.result.structuredContent.status, "completed");
     assert.equal(done1.result.structuredContent.suggest_save_workflow, true);
+    assert.equal(done1.result.structuredContent.require_user_confirmation_before_save, true);
     assert.equal(done1.result.structuredContent.save_workflow_reason, "unsaved");
-    assert.match(done1.result.content[0].text, /GỢI Ý LƯU WORKFLOW/);
+    assert.match(done1.result.content[0].text, /KHÔNG TỰ Ý LƯU WORKFLOW/);
+    assert.match(done1.result.content[0].text, /TUYỆT ĐỐI KHÔNG tự ý gọi `save_team`/);
+
+    // Premature save_team with user_confirmed: false (or omitted) is blocked and leaves store empty
+    const blockedSave = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: {
+        name: "save_team",
+        arguments: {
+          name: "Microservices Review",
+          user_confirmed: false,
+          agents: [
+            { id: "a1", name: "Phân tích", role: "Analyst", prompt: "Phân tích." },
+            { id: "a2", name: "Tổng hợp", role: "Synthesizer", prompt: "Tổng hợp." },
+          ],
+        },
+      },
+    });
+    assert.equal(blockedSave.result.isError, true);
+    assert.equal(store.listTeams().length, 0);
 
     // 2. Saved unchanged English workflow completes -> no redundant save prompt
     store.saveTeam({
@@ -353,7 +413,113 @@ test("completed run prompts to save unsaved/modified workflows and skips prompt 
     });
     assert.equal(done2.result.structuredContent.status, "completed");
     assert.equal(done2.result.structuredContent.suggest_save_workflow, false);
-    assert.doesNotMatch(done2.result.content[0].text, /SAVE WORKFLOW PROMPT/);
+    assert.equal(done2.result.structuredContent.require_user_confirmation_before_save, false);
+    assert.doesNotMatch(done2.result.content[0].text, /DO NOT AUTO-SAVE/);
+
+    // 3. Saved workflow modified on Canvas (via update_run_team without saving) completes -> asks before saving changes
+    const s3 = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "summon_stage", arguments: { goal: "Review API v2", team_id: "saved-pair", auto_start: false } },
+    });
+    const runId3 = s3.result.structuredContent.run.run_id;
+    const editedTeam = structuredClone(s3.result.structuredContent.run.team);
+    editedTeam.outfit = "pool";
+    await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: { name: "update_run_team", arguments: { run_id: runId3, team: editedTeam } },
+    });
+    await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name: "start_stage_run", arguments: { run_id: runId3 } },
+    });
+    await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: { name: "step_complete", arguments: { run_id: runId3, agent_id: "a1", speech: "Done", output: "Analysis v2." } },
+    });
+    const done3 = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: { name: "step_complete", arguments: { run_id: runId3, agent_id: "a2", speech: "Done", output: "Summary v2." } },
+    });
+    assert.equal(done3.result.structuredContent.status, "completed");
+    assert.equal(done3.result.structuredContent.suggest_save_workflow, true);
+    assert.equal(done3.result.structuredContent.require_user_confirmation_before_save, true);
+    assert.equal(done3.result.structuredContent.save_workflow_reason, "modified");
+    assert.match(done3.result.content[0].text, /DO NOT AUTO-SAVE WORKFLOW CHANGES/);
+    // Saved workflow on disk remains untouched until the user confirms
+    assert.equal(store.getTeam("saved-pair").outfit, "default");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("start_stage_run and cancel_run support optional run_id and keep running output focused", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-opt-runid-"));
+  try {
+    const store = new SolomonStore({ dataDir: dir });
+    const engine = new StageEngine(store);
+    const proto = createProtocolHandler({ store, engine });
+
+    const staged = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "summon_stage",
+        arguments: {
+          goal: "Design cache invalidation",
+          auto_start: false,
+          custom_agents: [
+            { id: "arch", name: "Architect", role: "Architect", prompt: "Design caching strategy." },
+            { id: "rev", name: "Reviewer", role: "Reviewer", prompt: "Review failure modes." },
+          ],
+        },
+      },
+    });
+    const runId = staged.result.structuredContent.run.run_id;
+    assert.equal(staged.result.structuredContent.run.status, "ready");
+    assert.ok(Array.isArray(staged.result.structuredContent.run.execution_waves));
+
+    // Omitting run_id starts the latest ready run cleanly (used after short "Run" trigger)
+    const started = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "start_stage_run", arguments: {} },
+    });
+    assert.equal(started.result.structuredContent.run.run_id, runId);
+    assert.equal(started.result.structuredContent.run.status, "running");
+    assert.equal(started.result.structuredContent.current_brief.agent_id, "arch");
+    assert.match(started.result.content[0].text, /STAGE RUNNING/);
+
+    // Calling start_stage_run again while already running returns active brief idempotently
+    const resumed = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "start_stage_run", arguments: {} },
+    });
+    assert.equal(resumed.result.structuredContent.run.run_id, runId);
+    assert.equal(resumed.result.structuredContent.current_brief.agent_id, "arch");
+
+    // Omitting run_id cancels the latest run cleanly
+    const stopped = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "cancel_run", arguments: {} },
+    });
+    assert.equal(stopped.result.structuredContent.run.run_id, runId);
+    assert.equal(stopped.result.structuredContent.run.status, "cancelled");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

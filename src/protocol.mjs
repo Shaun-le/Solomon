@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveExecutionStrategy } from "./engine.mjs";
 import { MEMORY_NODE_TYPES, MEMORY_RELATIONS } from "./memory.mjs";
 import {
   CLAIM_BASES,
@@ -17,6 +18,7 @@ import {
   BOT_CASTS,
   BOT_HEADS,
   BOT_PROPS,
+  EXECUTION_MODES,
   LANGUAGES,
   LOGO_THEMES,
   OUTFIT_PIECES,
@@ -58,8 +60,71 @@ function loadStageHtml(overridePath) {
   throw new McpError(-32002, "Solomon stage UI HTML not found.");
 }
 
-function buildInstructions(store) {
+function buildConductorInstructionBlock(strategy) {
+  if (strategy.mode === "inline") {
+    return [
+      "EXECUTION STRATEGY = INLINE (single-thread host):",
+      "- Execute each active agent turn faithfully in sequence via `step_complete` following its `instructions` and topology-isolated `prior_handoffs`.",
+      "- On parallel waves (`parallel_briefs`), reason independently for each branch without copying sibling views and submit `step_complete` for each `agent_id`.",
+    ].join("\n");
+  }
+
+  if (strategy.adapter === "antigravity") {
+    return [
+      "PARALLEL SUBAGENT CONDUCTOR (ANTIGRAVITY — TRUE CONCURRENCY & CONTEXT ISOLATION):",
+      "- On Google Antigravity, YOU act as the **Conductor** — do NOT self-roleplay parallel branches or adversarial critique/judge turns in the main chat thread.",
+      "- Whenever a wave has `parallel_briefs` (`>= 2` agents, e.g. `graph`, `debate`, `explore_prune`) OR `isolation.required === true` (`critique`, `pairwise_judge`, `rebuttal`), launch **isolated subagents concurrently in ONE turn** via `invoke_subagent`:",
+      "  - Pass each agent's `subagent_prompt` **verbatim** as `Prompt` (NEVER add sibling outputs or extra chat history — this guarantees real Transformer-level context isolation).",
+      "  - Set `Role` to `<agent_name> — <role>` and `TypeName` to `\"research\"` for read-only analysis/debate/review or `\"self\"` when file edits/commands are needed (pass `Workspace: \"share\"` if multiple coding agents edit files concurrently).",
+      "  - After invoking all parallel subagents in that turn, **STOP calling tools** so Antigravity wakes you reactively as each subagent completes (never poll).",
+      "- As EACH subagent replies, parse its JSON fields (`speech`, `output`, plus any phase fields like `rubric_scores`, `issues`, `claims`, `pairwise_comparisons`, `calculations`) and immediately call `step_complete(run_id, agent_id, ...)` so its SoloBot updates live on the Stage.",
+      "- **ANTI-DUPLICATE-SPAWN RULE**: When `step_complete` returns `wave_status: \"waiting_siblings\"`, NEVER spawn duplicate subagents for the remaining sibling agents — simply stop calling tools and wait for the already-running subagents to finish.",
+      "- **TARGETED VERIFIER RETRY**: When `step_complete` returns `wave_status: \"retry_agent\"`, retry ONLY `retry_agent_id` (via `send_message` to that subagent or a single new subagent with the verifier error feedback) without touching running siblings.",
+      "- Lightweight control turns (`preflight`, `route`) may run inline via `step_complete` for minimal latency.",
+    ].join("\n");
+  }
+
+  if (strategy.adapter === "claude-code") {
+    return [
+      "PARALLEL SUBAGENT CONDUCTOR (CLAUDE CODE — TRUE CONCURRENCY & CONTEXT ISOLATION):",
+      "- On Claude Code, YOU act as the **Conductor** — do NOT self-roleplay parallel branches or adversarial critique/judge turns in the main thread.",
+      "- Whenever a wave has `parallel_briefs` (`>= 2` agents) OR `isolation.required === true` (`critique`, `pairwise_judge`, `rebuttal`), invoke the `Agent` tool **concurrently in ONE turn** for every agent in the wave:",
+      "  - Pass each agent's `subagent_prompt` **verbatim** as the prompt (do NOT inject sibling outputs — this guarantees true context window isolation).",
+      "  - For concurrent coding agents that modify repository files in parallel, pass `isolation: \"worktree\"`.",
+      "- Parse each subagent's returned JSON (`speech`, `output`, plus any phase fields) and submit `step_complete(run_id, agent_id, ...)` for each completed `agent_id`.",
+      "- **ANTI-DUPLICATE-SPAWN RULE**: If `step_complete` returns `wave_status: \"waiting_siblings\"` while background subagents are still running, NEVER spawn duplicate subagents — only wait and submit `step_complete` as remaining subagents finish.",
+      "- **TARGETED VERIFIER RETRY**: On `wave_status: \"retry_agent\"`, retry ONLY `retry_agent_id` with the verifier error feedback.",
+      "- Lightweight control turns (`preflight`, `route`) may run inline via `step_complete`.",
+    ].join("\n");
+  }
+
+  if (strategy.adapter === "codex") {
+    return [
+      "PARALLEL SUBAGENT CONDUCTOR (CODEX — TRUE CONCURRENCY & CONTEXT ISOLATION):",
+      "- On OpenAI Codex, act as the **Conductor** whenever multi-agent subagents (`spawn_agent` / `wait`) are available in this session:",
+      "  - For any wave with `parallel_briefs` (`>= 2` agents) OR `isolation.required === true` (`critique`, `pairwise_judge`, `rebuttal`), launch all active agents **concurrently in ONE turn** via `spawn_agent`, passing each agent's `subagent_prompt` **verbatim** (zero sibling leakage).",
+      "  - Call `wait` for the spawned agent IDs, parse each returned JSON (`speech`, `output`, and phase fields), and submit `step_complete(run_id, agent_id, ...)` for each `agent_id`.",
+      "  - **ANTI-DUPLICATE-SPAWN RULE**: On `wave_status: \"waiting_siblings\"`, NEVER spawn duplicate subagents for siblings that are already running.",
+      "  - **TARGETED VERIFIER RETRY**: On `wave_status: \"retry_agent\"`, retry ONLY `retry_agent_id`.",
+      "- If `spawn_agent` is disabled in the current Codex session, fall back cleanly to inline execution via `step_complete` while respecting each brief's isolated `prior_handoffs`.",
+    ].join("\n");
+  }
+
+  return [
+    "PARALLEL SUBAGENT CONDUCTOR (AUTO-ADAPTIVE):",
+    "- If your host provides a native isolated subagent tool (Antigravity `invoke_subagent`, Claude Code `Agent`, Codex `spawn_agent`), act as the **Conductor**: dispatch all agents in `parallel_briefs` (and `isolation.required === true` turns like `critique` / `pairwise_judge` / `rebuttal`) concurrently in ONE turn by passing each item's `subagent_prompt` **verbatim**, then parse returned JSON and submit `step_complete` for each `agent_id`.",
+    "- On `wave_status: \"waiting_siblings\"`, NEVER duplicate-spawn already-running siblings; wait for their replies and submit `step_complete`. On `wave_status: \"retry_agent\"`, retry ONLY `retry_agent_id`.",
+    "- On single-thread chat hosts without subagents (e.g. Claude Desktop), execute turns directly inline via `step_complete`.",
+  ].join("\n");
+}
+
+function buildInstructions(store, clientInfo = null) {
   const settings = store.getSettings();
+  const strategy = resolveExecutionStrategy({
+    host: store.host,
+    settings,
+    clientName: clientInfo?.name || "",
+  });
   const teams = store.listTeams();
   const defaultTeam =
     (settings.default_team && teams.find((t) => t.id === settings.default_team)) ||
@@ -84,37 +149,39 @@ function buildInstructions(store) {
   }
 
   return [
-    "Solomon is a minimalist multi-agent stage & Quality Engine plugin for MCP hosts (Claude Desktop, Claude Code, Google Antigravity, OpenAI Codex). Each host keeps its own isolated local data directory. YOU (the host AI) play every agent role while Solomon orchestrates the flow (Pipeline, Parallel Graph Waves, Blind Debate Council, Rubric-Gated Critic-Refiner Loop, Explore-Prune Tournament, Auto-Router, Pre-Flight Ambiguity Gate, Deterministic Verifiers, Human Approval Gates) and renders the animated SoloBots stage right in the conversation (or via the companion Local Web Stage for terminal clients).",
+    "Solomon is a minimalist multi-agent stage & Quality Engine plugin for MCP hosts (Claude Desktop, Claude Code, Google Antigravity, OpenAI Codex). Each host keeps its own isolated local data directory. On subagent-capable hosts (Antigravity, Claude Code, Codex), Solomon runs true parallel waves & isolated contexts via native host subagents; on chat-only hosts (Claude Desktop), the host AI executes turns inline while Solomon orchestrates the flow (Pipeline, Parallel Graph Waves, Blind Debate Council, Rubric-Gated Critic-Refiner Loop, Explore-Prune Tournament, Auto-Router, Pre-Flight Ambiguity Gate, Deterministic Verifiers, Human Approval Gates) and renders the animated SoloBots stage right in the conversation (or via the companion Local Web Stage for terminal clients).",
     "",
     triggerPolicy,
-    `Default workflow: ${defaultTeam ? `\`${defaultTeam.id}\`` : "(none installed yet — compose ad-hoc `custom_agents` on the fly)"}. UI fallback language: \`${settings.language}\` (agent language always follows the user's question). Default outfit: \`${settings.outfit}\`.`,
+    `Default workflow: ${defaultTeam ? `\`${defaultTeam.id}\`` : "(none installed yet — compose ad-hoc `custom_agents` on the fly)"}. Execution mode: \`${strategy.mode}\` (adapter: \`${strategy.adapter}\`). UI fallback language: \`${settings.language}\` (agent language always follows the user's question). Default outfit: \`${settings.outfit}\`.`,
+    "",
+    buildConductorInstructionBlock(strategy),
     "",
     "LANGUAGE MATCHING (USER QUESTION DRIVES AGENT LANGUAGE):",
     "- Always match the language of the user's question: if the user writes in Vietnamese, compose agent names/roles/prompts, preview summaries, `speech` labels, `output`, and final answers in Vietnamese; if the user writes in English, do all of them in English.",
     "",
-    "PREVIEW-FIRST WORKFLOW (REVIEW & EDIT BEFORE RUNNING):",
-    "- `summon_stage` defaults to `auto_start: false` (`status: 'ready'`). NEVER rush straight into `step_complete` after creating or loading a multi-agent system unless the user explicitly asked to run immediately (`/solomon now ...` or `auto_start: true`).",
-    "- Whenever `summon_stage` returns `status: 'ready'`, STOP and present a clear, concise overview of the multi-agent system in chat (workflow mode, each agent's name, role, task/responsibility, and which agents run sequentially vs in parallel).",
-    "- Invite the user to edit agents, prompts, or graph connections in **Customize (Canvas)** on the stage or ask in chat to adjust the lineup, and click **Run** (or reply in chat to confirm) when ready.",
-    "- Only after the user clicks **Run** or confirms in chat, call `start_stage_run(run_id)` (if still `ready`) and proceed with `step_complete`.",
+    "DIRECT STAGE EXECUTION (DEFAULT):",
+    "- `summon_stage` defaults to `auto_start: true` (`status: 'running'`). Immediately start the stage and execute active waves directly (via parallel isolated subagents on Antigravity / Claude Code / Codex, or inline on Claude Desktop) and submit `step_complete` without pausing in `ready` state, without asking the user to click Run / send `Chạy`, and without dumping a pre-run squad overview or narrating intermediate turns in chat. Let the animated stage show live progress and present only the final answer once `completed`.",
+    "- Only open in `ready` state (`auto_start: false`) when the user explicitly requests preview/draft mode (e.g. `/solomon plan <goal>` or explicitly asks to review/edit the squad before running). In that explicit preview mode, the Stage card renders the pre-run overview while `ready` and hides it on Run — stop with at most 1 brief line and wait for Run.",
+    "- When the user clicks **Run** (on a planned/edited or completed stage, sending `Run` / `Chạy`) or clicks **Approve** / **Revise** on an approval gate (sending `Approve` / `Duyệt` / `Revise` / `Chỉnh sửa`), immediately call `start_stage_run(run_id?)` to load the active brief and execute all remaining waves via `step_complete` cleanly without narrating turns in chat.",
     "",
     "ZERO PRE-INSTALLED WORKFLOWS (CHAT-FIRST WORKFLOW CREATION):",
     "- Solomon intentionally ships with NO built-in preset workflows. Every workflow is created and owned by the user via chat or Canvas.",
-    "- **Install / create via chat**: Whenever the user asks to create, install, or configure a workflow/squad (e.g. 'create a code review workflow', 'set up a debate team for product decisions', '/solomon create ...'), design 2–8 specialized agents with crisp role-specific prompts in the user's language, choose the right `mode` (`pipeline` | `graph` | `debate` | `critic_loop` | `explore_prune` | `auto_router`), attach optional `rubric`, `verifiers`, `approval_after`, `graph`, and SoloBots styling, then save it immediately via `save_team` (the first saved workflow automatically becomes the default).",
-    "- **Instant ad-hoc runs when no workflow is installed (or when no saved workflow matches a requested mode)**: Do NOT stall or complain about missing presets. Compose 2–5 tailored `custom_agents` (matching the user's goal & language) and call `summon_stage(goal, custom_agents: [...], mode: ...)` in `ready` state so the user can review/edit before running. Once the run finishes and you present the final answer, briefly offer to save that squad as a reusable workflow via `save_team` if the user liked it.",
+    "- **Install / create via chat**: Whenever the user EXPLICITLY asks to create, install, or configure a reusable workflow/squad (e.g. 'create a code review workflow', 'set up a debate team for product decisions', '/solomon create ...'), design 2–8 specialized agents with crisp role-specific prompts in the user's language, choose the right `mode` (`pipeline` | `graph` | `debate` | `critic_loop` | `explore_prune` | `auto_router`), attach optional `rubric`, `verifiers`, `approval_after`, `graph`, and SoloBots styling, then save it via `save_team(..., user_confirmed: true)` (the first saved workflow automatically becomes the default).",
+    "- **Instant ad-hoc runs when no workflow is installed (or when no saved workflow matches a requested mode)**: Do NOT stall, complain about missing presets, or call `save_team` up front. Compose 2–5 tailored `custom_agents` (matching the user's goal & language), call `summon_stage(goal, custom_agents: [...], mode: ...)` (`auto_start: true` default), and execute every wave via `step_complete` until `completed`.",
+    "- **STRICT USER CONSENT BEFORE SAVING AFTER A RUN**: NEVER call `save_team` automatically during or right after a workflow run finishes (and NEVER in the same turn as `step_complete`). After presenting the final answer, properly ask the user in their language whether they want to save the workflow for future reuse (suggest a clear name, ask whether to set it as default or overwrite vs save as new if modified), STOP, and wait for their explicit confirmation in a follow-up message before calling `save_team(..., user_confirmed: true)`.",
     "",
     "EXPLICIT COMMANDS (`/solomon` / `@solomon` / `$solomon`) — ALWAYS HONOR EVEN IN MANUAL MODE:",
     "Whenever the user invokes `/solomon`, `@solomon`, or `$solomon` (case-insensitive), immediately execute the matching Solomon tool:",
-    "- `/solomon <goal>` or `@solomon <goal>` -> `summon_stage(goal)` (defaults to `auto_start: false` preview-first; uses default workflow or tailored `custom_agents` if none installed).",
-    "- `/solomon now <goal>` or `@solomon now <goal>` -> `summon_stage(goal, auto_start: true)` to run immediately without preview.",
-    "- `/solomon create <description>` (or `new` / `setup` / `install`) -> design & save a custom workflow via `save_team`.",
-    "- `/solomon debate <topic>` -> prepare in `debate` mode (matching installed workflow or `custom_agents` with `mode: 'debate'`).",
-    "- `/solomon loop <task>` or `/solomon critic <task>` -> prepare in `critic_loop` mode.",
-    "- `/solomon explore <goal>` -> prepare in `explore_prune` mode (Diverge -> Pairwise Judge -> Crossover).",
-    "- `/solomon router <goal>` -> prepare in `auto_router` mode.",
-    "- `/solomon graph <goal>` -> prepare in `graph` (parallel DAG) mode.",
-    "- `/solomon plan [@workflow_id|mode] <goal>` -> `summon_stage(goal, ..., auto_start: false)` so the user can edit on Canvas before clicking `Run`.",
-    "- `/solomon @<workflow_id> <goal>` -> `summon_stage(goal, team_id: '<workflow_id>')`.",
+    "- `/solomon <goal>` or `@solomon <goal>` -> `summon_stage(goal)` (`auto_start: true` default: starts running immediately using default workflow or tailored `custom_agents` if none installed, executes all waves, and outputs the final result).",
+    "- `/solomon now <goal>` or `@solomon now <goal>` -> alias for immediate run (`summon_stage(goal, auto_start: true)`).",
+    "- `/solomon plan [@workflow_id|mode] <goal>` -> `summon_stage(goal, ..., auto_start: false)` when the user explicitly wants to preview/edit the squad on Canvas before clicking `Run`.",
+    "- `/solomon create <description>` (or `new` / `setup` / `install`) -> design & save a custom workflow via `save_team(..., user_confirmed: true)`.",
+    "- `/solomon debate <topic>` -> run immediately in `debate` mode (matching installed workflow or `custom_agents` with `mode: 'debate'`).",
+    "- `/solomon loop <task>` or `/solomon critic <task>` -> run immediately in `critic_loop` mode.",
+    "- `/solomon explore <goal>` -> run immediately in `explore_prune` mode (Diverge -> Pairwise Judge -> Crossover).",
+    "- `/solomon router <goal>` -> run immediately in `auto_router` mode.",
+    "- `/solomon graph <goal>` -> run immediately in `graph` (parallel DAG) mode.",
+    "- `/solomon @<workflow_id> <goal>` -> `summon_stage(goal, team_id: '<workflow_id>')` (runs immediately).",
     "- `/solomon studio [workflow_id]` or `/solomon canvas [workflow_id]` -> `open_studio(team_id?)`.",
     "- `/solomon teams` or `/solomon workflows` -> `list_teams()`.",
     "- `/solomon view [run_id]` -> `view_stage(run_id?)`.",
@@ -127,24 +194,25 @@ function buildInstructions(store) {
     teamLines,
     "",
     "EXECUTION LOOP & QUALITY ENGINE:",
-    "1. Call `summon_stage(goal, team_id?, custom_agents?, mode?, auto_start?, preflight?, scope?, language?)` — opens the Solomon Stage in `ready` state by default (`auto_start: false`). Present the agents, roles, tasks, and execution flow to the user and WAIT until they click `Run` or confirm (unless `auto_start: true`).",
-    "2. Once running (after `start_stage_run` or `auto_start: true`), roleplay the active agent faithfully following its `instructions` and topology-isolated `prior_handoffs`, then call `step_complete(...)`.",
-    "   - If `parallel_briefs` contains multiple independent agents in the same wave and your host supports parallel subagents or parallel tool calls, you may execute them concurrently and submit `step_complete` for each `agent_id`.",
+    "1. Call `summon_stage(goal, team_id?, custom_agents?, mode?, auto_start?, preflight?, scope?, language?)` — starts the Solomon Stage immediately in `running` state by default (`auto_start: true`) and returns the first active wave's brief(s) right away. (Only pass `auto_start: false` if the user explicitly used `/solomon plan` or asked to review/edit before running.)",
+    "2. Execute each active wave without describing the squad or narrating intermediate turns in chat:",
+    "   - On subagent-capable hosts (`antigravity` / `claude-code` / `codex`), dispatch `parallel_briefs` (and `isolation.required` turns) concurrently via isolated subagents passing each `subagent_prompt` verbatim, then submit `step_complete(...)` as results return.",
+    "   - On inline-only hosts (Claude Desktop) or lightweight control steps (`preflight`, `route`), roleplay faithfully following `instructions` and `prior_handoffs` and submit `step_complete(...)`.",
     "   - Keep `speech` strictly a short status/activity phrase (2–5 words in the user's language, e.g. 'Analyzing architecture', 'Đang phân tích') — NEVER put long prose in `speech`.",
     "   - Put the agent's real substantive work in `output` (optionally add concise `key_points` and `claims` / `claim_verdicts` to track verified facts vs assumptions).",
     "   - On `critique` turns: pass `rubric_scores` (server computes weighted score, enforces per-axis minimums & blocker veto) + `issues` (with `severity`: blocker|major|minor) + `issue_updates` + `checked_points` (required when scoring >= 9.0 on round 1). On producer refinement rounds, address all open blockers via `resolved_issues`.",
     "   - On `route` turns: pass `selected_agents`. On `pairwise_judge` turns (`explore_prune`): pass `pairwise_comparisons`. On `preflight` turns: pass `ambiguity` (+ `clarifying_questions` & `default_assumptions` if `'high'`).",
-    "   - Deterministic verifiers (`code_syntax`, `math_audit`, `constraints`, `grounding`, opt-in `command`) run automatically when attached; if a check fails, Solomon returns the exact machine error so the agent self-corrects before advancing.",
+    "   - Deterministic verifiers (`code_syntax`, `math_audit`, `constraints`, `grounding`, opt-in `command`) run automatically when attached; if a check fails, Solomon returns `wave_status: 'retry_agent'` and the exact machine error so ONLY that agent self-corrects before advancing.",
     "   - On the final step, optionally pass 1–4 concise durable triples in `memory_facts` to silently enrich Solomon's local Knowledge Graph. Keep memory invisible unless the user asks.",
     "   - Mid-turn you may call `agent_speak` with a short 2–5 word activity status.",
-    "3. `step_complete` returns the next agent's brief. Repeat until status is `completed` or `waiting_approval`.",
+    "3. `step_complete` returns `wave_status` (`waiting_siblings` | `next_wave_ready` | `retry_agent` | `completed`) and the next brief when ready. Repeat until `completed` or `waiting_approval`.",
     "4. If status is `waiting_approval` (approval gate or pre-flight clarification), pause and ask the user concisely so they can Approve / Revise / Stop or reply in chat.",
-    "5. When `completed`, present a clear, well-structured final answer in the user's language. Whenever the completed workflow is unsaved (ad-hoc `custom_agents`) or was modified during the session, concisely ask the user at the end if they would like to save this workflow for future reuse (and if they agree, call `save_team` with a clear name).",
+    "5. When `completed`, present a clear, well-structured final answer in the user's language. Whenever the completed workflow is unsaved (ad-hoc `custom_agents`) or was modified during the session, DO NOT call `save_team` automatically — instead, at the end of your reply properly ask the user whether they would like to save this workflow (suggesting a clear name and asking about default/overwrite options), STOP, and ONLY call `save_team(..., user_confirmed: true)` after the user explicitly confirms in a follow-up reply.",
     "",
     "CUSTOMIZATION:",
     "- The user can click `Customize` on the stage (or you can call `open_studio`) to open the visual Workflow Canvas customizer (drag nodes, pan/zoom the canvas, connect parallel branches, edit prompts, pick SoloBots characters & outfits: default / xmas / pool / beach).",
-    "- If the user clicks `Run` on a staged session, call `start_stage_run(run_id)` (if still `ready`) to fetch the first brief and execute the team.",
-    "- If the user asks in chat to create/edit/delete a workflow or change settings/outfits, call `save_team` / `delete_team` / `set_settings` directly.",
+    "- If the user clicks `Run` on a staged session (sends `Run` / `Chạy`), call `start_stage_run(run_id?)` (omit `run_id` to load the latest active run) to fetch the active brief and run the stage cleanly via `step_complete` without repeating the multi-agent description.",
+    "- If the user explicitly asks in chat to create/save/edit/delete a workflow or change settings/outfits, call `save_team(..., user_confirmed: true)` / `delete_team` / `set_settings` directly.",
   ].join("\n");
 }
 
@@ -154,14 +222,74 @@ function textResult(text, structured) {
   return out;
 }
 
-function formatSingleBrief(brief, vi) {
+function hostDispatchHint(strategy, count, vi) {
+  if (strategy.adapter === "antigravity") {
+    if (count > 1) {
+      return vi
+        ? `ĐIỀU PHỐI SONG SONG (ANTIGRAVITY): Gọi ĐỒNG THỜI ${count} lệnh \`invoke_subagent\` trong CÙNG 1 TURN (mỗi lệnh truyền nguyên vẹn khối \`SUBAGENT_PROMPT\` tương ứng vào \`Prompt\`, \`Role\`: "<tên> — <vai trò>", \`TypeName\`: "research" nếu chỉ phân tích/đọc hoặc "self" nếu cần sửa file/chạy lệnh; thêm \`Workspace: "share"\` nếu nhiều agent sửa file cùng lúc). Sau đó DỪNG gọi tool để chờ từng subagent đánh thức và nộp \`step_complete\` ngay khi mỗi nhánh xong.`
+        : `PARALLEL DISPATCH (ANTIGRAVITY): Launch ${count} concurrent \`invoke_subagent\` calls in THIS SINGLE TURN (pass each agent's \`SUBAGENT_PROMPT\` verbatim as \`Prompt\`, \`Role\`: "<name> — <role>", \`TypeName\`: "research" for read-only analysis or "self" when file edits/commands are needed; use \`Workspace: "share"\` for parallel file edits). Then STOP calling tools to wait for reactive wakeups and submit \`step_complete\` as each finishes.`;
+    }
+    return vi
+      ? `ĐIỀU PHỐI CÁCH LY (ANTIGRAVITY): Gọi 1 lệnh \`invoke_subagent\` mới tinh truyền nguyên vẹn \`SUBAGENT_PROMPT\` bên dưới (để cách ly hoàn toàn ngữ cảnh & tránh thiên kiến tự chấm), chờ phản hồi JSON rồi nộp \`step_complete\`.`
+      : `ISOLATED DISPATCH (ANTIGRAVITY): Launch 1 fresh \`invoke_subagent\` passing the \`SUBAGENT_PROMPT\` below verbatim (true context isolation / unbiased evaluation), wait for its JSON reply, then submit \`step_complete\`.`;
+  }
+  if (strategy.adapter === "claude-code") {
+    if (count > 1) {
+      return vi
+        ? `ĐIỀU PHỐI SONG SONG (CLAUDE CODE): Gọi ĐỒNG THỜI ${count} tool \`Agent\` trong CÙNG 1 TURN (truyền nguyên vẹn \`SUBAGENT_PROMPT\` của từng nhánh; dùng \`isolation: "worktree"\` nếu nhiều agent sửa code song song), rồi nộp \`step_complete\` cho từng \`agent_id\`.`
+        : `PARALLEL DISPATCH (CLAUDE CODE): Invoke ${count} \`Agent\` tools CONCURRENTLY in THIS SINGLE TURN (pass each agent's \`SUBAGENT_PROMPT\` verbatim; use \`isolation: "worktree"\` for parallel code edits), then submit \`step_complete\` for each \`agent_id\`.`;
+    }
+    return vi
+      ? `ĐIỀU PHỐI CÁCH LY (CLAUDE CODE): Gọi 1 tool \`Agent\` sạch truyền nguyên vẹn \`SUBAGENT_PROMPT\` bên dưới, nhận JSON kết quả rồi nộp \`step_complete\`.`
+      : `ISOLATED DISPATCH (CLAUDE CODE): Invoke 1 fresh \`Agent\` tool passing the \`SUBAGENT_PROMPT\` below verbatim, parse its JSON, then submit \`step_complete\`.`;
+  }
+  if (strategy.adapter === "codex") {
+    if (count > 1) {
+      return vi
+        ? `ĐIỀU PHỐI SONG SONG (CODEX): Nếu phiên Codex có multi-agent, gọi ĐỒNG THỜI ${count} lệnh \`spawn_agent\` trong CÙNG 1 TURN (truyền nguyên vẹn \`SUBAGENT_PROMPT\` của từng nhánh), gọi \`wait\` lấy kết quả JSON rồi nộp \`step_complete\` cho từng \`agent_id\`. (Nếu chưa bật multi-agent, chạy tuần tự inline không sao chép nhánh anh em.)`
+        : `PARALLEL DISPATCH (CODEX): If multi-agent is enabled in Codex, launch ${count} concurrent \`spawn_agent\` calls in THIS SINGLE TURN (pass each \`SUBAGENT_PROMPT\` verbatim), call \`wait\`, and submit \`step_complete\` for each \`agent_id\`. (If multi-agent is unavailable, fall back to inline execution without sibling leakage.)`;
+    }
+    return vi
+      ? `ĐIỀU PHỐI CÁCH LY (CODEX): Nếu có \`spawn_agent\`, chạy 1 subagent sạch với nguyên vẹn \`SUBAGENT_PROMPT\` bên dưới rồi \`wait\` và nộp \`step_complete\`; nếu không thì thực thi inline.`
+      : `ISOLATED DISPATCH (CODEX): If \`spawn_agent\` is available, run 1 isolated subagent with the \`SUBAGENT_PROMPT\` below verbatim, \`wait\`, and submit \`step_complete\`; otherwise execute inline.`;
+  }
+  if (count > 1) {
+    return vi
+      ? `ĐIỀU PHỐI SONG SONG (AUTO): Nếu host có tool subagent song song (\`invoke_subagent\` / \`Agent\` / \`spawn_agent\`), hãy chạy ĐỒNG THỜI ${count} agent bên dưới trong CÙNG 1 TURN bằng đúng khối \`SUBAGENT_PROMPT\` của từng nhánh, rồi nộp \`step_complete\` cho từng \`agent_id\`. Nếu host không có subagent (như Claude Desktop), thực thi inline độc lập từng nhánh.`
+      : `PARALLEL DISPATCH (AUTO): If your host provides parallel subagents (\`invoke_subagent\` / \`Agent\` / \`spawn_agent\`), dispatch ALL ${count} agents concurrently in ONE turn passing each \`SUBAGENT_PROMPT\` verbatim, then submit \`step_complete\` for each \`agent_id\`. On single-thread hosts, execute each branch independently inline.`;
+  }
+  return vi
+    ? `ĐIỀU PHỐI CÁCH LY (AUTO): Nếu host hỗ trợ subagent (\`invoke_subagent\` / \`Agent\` / \`spawn_agent\`), chạy 1 subagent sạch với nguyên vẹn \`SUBAGENT_PROMPT\` bên dưới rồi nộp \`step_complete\`; nếu không thì thực thi inline.`
+    : `ISOLATED DISPATCH (AUTO): If your host supports subagents (\`invoke_subagent\` / \`Agent\` / \`spawn_agent\`), run 1 fresh subagent with the \`SUBAGENT_PROMPT\` below verbatim then submit \`step_complete\`; otherwise execute inline.`;
+}
+
+function formatSingleBrief(brief, vi, strategy = null) {
+  const useSubagentBlock =
+    strategy &&
+    strategy.mode !== "inline" &&
+    brief.isolation?.mode !== "inline" &&
+    Boolean(brief.subagent_prompt);
+
   const out = [];
   out.push(
     vi
-      ? `=== LƯỢT HIỆN TẠI: ${brief.agent_name} (${brief.agent_id}) · ${brief.phase} · bước ${brief.step} ===`
-      : `=== ACTIVE TURN: ${brief.agent_name} (${brief.agent_id}) · ${brief.phase} · step ${brief.step} ===`
+      ? `=== LƯỢT HIỆN TẠI: ${brief.agent_name} (${brief.agent_id}) · ${brief.phase} · bước ${brief.step} · ${brief.wave_id || "wave-0"} ===`
+      : `=== ACTIVE TURN: ${brief.agent_name} (${brief.agent_id}) · ${brief.phase} · step ${brief.step} · ${brief.wave_id || "wave-0"} ===`
   );
   out.push(vi ? `Vai trò: ${brief.role}` : `Role: ${brief.role}`);
+
+  if (useSubagentBlock) {
+    out.push(
+      vi
+        ? `Tham số \`step_complete\` bắt buộc sau khi subagent trả JSON: ${brief.required_params.join(", ")}`
+        : `Required \`step_complete\` params after subagent returns JSON: ${brief.required_params.join(", ")}`
+    );
+    out.push(`--- BEGIN SUBAGENT_PROMPT (${brief.agent_id}) ---`);
+    out.push(brief.subagent_prompt);
+    out.push(`--- END SUBAGENT_PROMPT (${brief.agent_id}) ---`);
+    return out.join("\n");
+  }
+
   out.push(vi ? `Hướng dẫn:\n${brief.instructions}` : `Instructions:\n${brief.instructions}`);
   if (brief.prior_handoffs.length) {
     out.push(vi ? "\nKết quả từ các agent trước:" : "\nPrior agent handoffs:");
@@ -177,25 +305,46 @@ function formatSingleBrief(brief, vi) {
   return out.join("\n");
 }
 
+function normalizeWorkflowSignature(team) {
+  if (!team || typeof team !== "object") return "";
+  return JSON.stringify({
+    name: String(team.name || ""),
+    description: String(team.description || ""),
+    mode: team.mode || "pipeline",
+    outfit: team.outfit || "default",
+    preflight: Boolean(team.preflight),
+    debate_rounds: team.debate_rounds ?? 1,
+    loop: team.loop || null,
+    rubric: team.rubric || null,
+    verifiers: team.verifiers || [],
+    edges: team.graph?.edges || [],
+    agents: (Array.isArray(team.agents) ? team.agents : []).map((a) => ({
+      id: a.id || "",
+      name: a.name || "",
+      role: a.role || "",
+      prompt: a.prompt || "",
+      output_hint: a.output_hint || "",
+      prior_lens: a.prior_lens || "",
+      approval_after: Boolean(a.approval_after),
+      is_critic: Boolean(a.is_critic),
+      is_synthesizer: Boolean(a.is_synthesizer),
+      is_judge: Boolean(a.is_judge),
+      is_preflight: Boolean(a.is_preflight),
+      verify_after: a.verify_after || [],
+      bot: {
+        cast: a.bot?.cast || "",
+        color: a.bot?.color || "",
+        head: a.bot?.head || "",
+        prop: a.bot?.prop || "",
+        outfit: Array.isArray(a.bot?.outfit) ? a.bot.outfit : [],
+      },
+    })),
+  });
+}
+
 function isTeamDifferentFromSaved(runTeam, savedTeam) {
   if (!savedTeam || !runTeam) return true;
-  if (savedTeam.mode !== runTeam.mode) return true;
-  const a1 = Array.isArray(savedTeam.agents) ? savedTeam.agents : [];
-  const a2 = Array.isArray(runTeam.agents) ? runTeam.agents : [];
-  if (a1.length !== a2.length) return true;
-  for (let i = 0; i < a1.length; i += 1) {
-    if (
-      a1[i].id !== a2[i].id ||
-      a1[i].name !== a2[i].name ||
-      a1[i].role !== a2[i].role ||
-      a1[i].prompt !== a2[i].prompt
-    ) {
-      return true;
-    }
-  }
-  const e1 = JSON.stringify(savedTeam.graph?.edges || []);
-  const e2 = JSON.stringify(runTeam.graph?.edges || []);
-  return e1 !== e2;
+  return normalizeWorkflowSignature(runTeam) !== normalizeWorkflowSignature(savedTeam);
 }
 
 function shouldSuggestSavingWorkflow(run, store) {
@@ -212,10 +361,20 @@ function shouldSuggestSavingWorkflow(run, store) {
   return { suggest: false, reason: "already_saved" };
 }
 
-function summarizeRunText(run, brief, waitingApproval, engine, store) {
+function summarizeRunText(run, brief, waitingApproval, engine, store, extra = {}) {
   const vi = (run.language || "en") === "vi";
+  const strategy =
+    extra.strategy ||
+    resolveExecutionStrategy({
+      host: store?.host || "",
+      settings: store?.getSettings?.() || {},
+      clientName: extra.clientName || "",
+    });
+  const waveStatus = extra.waveStatus || brief?.wave_status || null;
+  const wave = extra.wave || null;
+  const retryAgentId = extra.retryAgentId || null;
   const lines = [
-    `${run.team.name} [${run.run_id}] — status: ${run.status} | mode: ${run.team.mode} | lang: ${vi ? "vi" : "en"}`,
+    `${run.team.name} [${run.run_id}] — status: ${run.status} | mode: ${run.team.mode} | exec: ${strategy.mode}/${strategy.adapter} | lang: ${vi ? "vi" : "en"}`,
     vi ? `Mục tiêu: ${run.goal}` : `Goal: ${run.goal}`,
   ];
 
@@ -249,8 +408,8 @@ function summarizeRunText(run, brief, waitingApproval, engine, store) {
     lines.push("");
     lines.push(
       vi
-        ? "SÂN KHẤU ĐÃ SẴN SÀNG (CHƯA CHẠY): KHÔNG gọi `step_complete` hay `start_stage_run` ngay. Hãy trình bày ngắn gọn cho người dùng biết hệ multi-agent đang có những agent nào, vai trò/nhiệm vụ gì và chạy tuần tự hay song song; mời họ chỉnh sửa thêm trên Canvas (`Tuỳ chỉnh`) hoặc góp ý trong chat, và khi ổn thì bấm nút **Run** trên sân khấu (hoặc nhắn xác nhận chạy)."
-        : "STAGE READY (NOT RUNNING YET): Do NOT call `step_complete` or `start_stage_run` yet. Present a concise overview of this multi-agent system (agents, roles, responsibilities, and sequential/parallel waves) to the user; invite them to customize via Canvas (`Customize`) or chat, and wait until they click **Run** on the stage (or confirm in chat)."
+        ? "SÂN KHẤU ĐÃ SẴN SÀNG (CHƯA CHẠY): KHÔNG gọi `step_complete` hay `start_stage_run` ngay. Thẻ Sân khấu đã hiển thị sẵn phần mô tả đội hình multi-agent (agent, vai trò, nhiệm vụ, luồng chạy) và sẽ tự ẩn đi ngay khi người dùng bấm **Run**. Trên host có hiển thị thẻ Stage inline (Antigravity / Claude Desktop), KHÔNG viết lặp lại đoạn mô tả dài trong chat — chỉ dừng lại với tối đa 1 câu ngắn mời người dùng chỉnh sửa trong `Tuỳ chỉnh`/chat hoặc bấm **Run**. (Trên CLI terminal không có thẻ Stage inline, hãy tóm tắt ngắn gọn đội hình trên rồi chờ xác nhận.)"
+        : "STAGE READY (NOT RUNNING YET): Do NOT call `step_complete` or `start_stage_run` yet. The Solomon Stage card already displays the multi-agent squad overview (agents, roles, tasks, execution flow) and automatically hides it once the user clicks **Run**. On MCP App hosts with the inline Stage card (Antigravity / Claude Desktop), do NOT duplicate a long multi-agent description in chat — stop with at most 1 brief line inviting the user to customize or click **Run**. (On terminal-only CLIs without the inline stage UI, briefly summarize the squad above and wait for confirmation.)"
     );
     return lines.join("\n");
   }
@@ -284,23 +443,91 @@ function summarizeRunText(run, brief, waitingApproval, engine, store) {
     }
   } else if (brief) {
     lines.push("");
-    if (Array.isArray(brief.parallel_briefs) && brief.parallel_briefs.length > 1) {
+    if (waveStatus === "waiting_siblings") {
+      const doneIds = wave?.completed_agent_ids || brief.wave_completed_agent_ids || [];
+      const remIds = wave?.remaining_agent_ids || brief.wave_remaining_agent_ids || [brief.agent_id];
+      const waveId = wave?.wave_id || brief.wave_id || "wave-0";
       lines.push(
         vi
-          ? `=== ĐỢT CHẠY SONG SONG (${brief.parallel_briefs.length} AGENT ĐỘC LẬP) ===`
-          : `=== PARALLEL WAVE (${brief.parallel_briefs.length} INDEPENDENT AGENTS) ===`
+          ? `=== ĐỢT SONG SONG ĐANG CHẠY (${waveId}) — CHỜ NHÁNH ANH EM ===`
+          : `=== PARALLEL WAVE IN PROGRESS (${waveId}) — WAITING FOR SIBLINGS ===`
       );
       lines.push(
         vi
-          ? "Bạn có thể chạy đồng thời các agent bên dưới (qua subagent song song hoặc gọi `step_complete` song song cho từng `agent_id`) mà không để nhánh này sao chép nhánh kia:\n"
-          : "You may execute these independent agents concurrently (via parallel subagents or parallel `step_complete` calls for each `agent_id`) without leaking sibling branches:\n"
+          ? `Đã xong trong đợt: ${doneIds.join(", ") || "(chưa)"} | Còn đang chạy: ${remIds.join(", ")}.`
+          : `Completed in wave: ${doneIds.join(", ") || "(none)"} | Still running: ${remIds.join(", ")}.`
       );
+      if (strategy.mode !== "inline") {
+        lines.push(
+          vi
+            ? `• NẾU BẠN ĐÃ SPAWN SUBAGENT CHO [${remIds.join(", ")}]: TUYỆT ĐỐI KHÔNG spawn lại bản sao trùng — hãy dừng gọi tool để chờ các subagent đó trả lời rồi nộp \`step_complete\` cho từng \`agent_id\`.`
+            : `• IF YOU ALREADY DISPATCHED SUBAGENTS FOR [${remIds.join(", ")}]: DO NOT spawn duplicate subagents — stop calling tools / wait for those running subagents to reply, then submit \`step_complete\` for each \`agent_id\`.`
+        );
+        lines.push(
+          vi
+            ? "• (Chỉ dùng brief dự phòng bên dưới nếu host không có subagent và đang chạy tuần tự inline.)"
+            : "• (Use the fallback brief(s) below ONLY if running inline without subagents.)"
+        );
+      }
+      lines.push("");
+      if (Array.isArray(brief.parallel_briefs) && brief.parallel_briefs.length > 1) {
+        for (const pb of brief.parallel_briefs) {
+          lines.push(formatSingleBrief(pb, vi, strategy));
+          lines.push("");
+        }
+      } else {
+        lines.push(formatSingleBrief(brief, vi, strategy));
+      }
+    } else if (waveStatus === "retry_agent") {
+      const targetId = retryAgentId || brief.agent_id;
+      lines.push(
+        vi
+          ? `=== SỬA LỖI RIÊNG AGENT \`${targetId}\` (KHÔNG ĐỤNG CÁC NHÁNH KHÁC) ===`
+          : `=== TARGETED RETRY FOR \`${targetId}\` ONLY (DO NOT RE-SPAWN SIBLINGS) ===`
+      );
+      if (strategy.mode !== "inline") {
+        lines.push(hostDispatchHint(strategy, 1, vi));
+      }
+      lines.push("");
+      lines.push(formatSingleBrief(brief, vi, strategy));
+    } else if (Array.isArray(brief.parallel_briefs) && brief.parallel_briefs.length > 1) {
+      lines.push(
+        vi
+          ? "CHẠY SÂN KHẤU: Thực thi trực tiếp các đợt rồi nộp `step_complete` (KHÔNG lặp lại mô tả hệ multi-agent hay tường thuật từng lượt trong chat); chỉ trình bày câu trả lời cuối cùng khi hoàn tất."
+          : "STAGE RUNNING: Execute active waves and submit `step_complete` (do NOT repeat the multi-agent overview or narrate intermediate turns in chat); present only the final answer once completed."
+      );
+      lines.push("");
+      lines.push(
+        vi
+          ? `=== ĐỢT CHẠY SONG SONG (${brief.parallel_briefs.length} AGENT ĐỘC LẬP · ${brief.wave_id || "wave-0"}) ===`
+          : `=== PARALLEL WAVE (${brief.parallel_briefs.length} INDEPENDENT AGENTS · ${brief.wave_id || "wave-0"}) ===`
+      );
+      if (strategy.mode !== "inline") {
+        lines.push(hostDispatchHint(strategy, brief.parallel_briefs.length, vi));
+      } else {
+        lines.push(
+          vi
+            ? "Thực thi độc lập từng agent bên dưới rồi nộp `step_complete` cho từng `agent_id` mà không sao chép góc nhìn nhánh anh em:"
+            : "Execute each independent agent below and submit `step_complete` for each `agent_id` without copying sibling branches:"
+        );
+      }
+      lines.push("");
       for (const pb of brief.parallel_briefs) {
-        lines.push(formatSingleBrief(pb, vi));
+        lines.push(formatSingleBrief(pb, vi, strategy));
         lines.push("");
       }
     } else {
-      lines.push(formatSingleBrief(brief, vi));
+      lines.push(
+        vi
+          ? "CHẠY SÂN KHẤU: Thực thi trực tiếp lượt hiện tại rồi nộp `step_complete` (KHÔNG lặp lại mô tả hệ multi-agent hay tường thuật từng lượt trong chat); chỉ trình bày câu trả lời cuối cùng khi hoàn tất."
+          : "STAGE RUNNING: Execute the active turn and submit `step_complete` (do NOT repeat the multi-agent overview or narrate intermediate turns in chat); present only the final answer once completed."
+      );
+      if (strategy.mode !== "inline" && brief.isolation?.mode !== "inline") {
+        lines.push("");
+        lines.push(hostDispatchHint(strategy, 1, vi));
+      }
+      lines.push("");
+      lines.push(formatSingleBrief(brief, vi, strategy));
     }
   } else if (run.status === "completed") {
     lines.push("");
@@ -319,17 +546,50 @@ function summarizeRunText(run, brief, waitingApproval, engine, store) {
     }
     const saveCheck = shouldSuggestSavingWorkflow(run, store);
     if (saveCheck.suggest) {
+      const agentSummary = (run.team.agents || []).map((a) => a.name).join(" -> ");
       if (saveCheck.reason === "modified") {
         lines.push(
           vi
-            ? `GỢI Ý LƯU WORKFLOW: Workflow vừa chạy có thay đổi so với bản đã lưu (\`${run.team.id}\`). Sau khi trình bày kết quả cuối, hãy hỏi ngắn gọn người dùng xem họ có muốn lưu lại phiên bản workflow này bằng \`save_team\` không.`
-            : `SAVE WORKFLOW PROMPT: This run's workflow differs from the saved version (\`${run.team.id}\`). After presenting the final answer, concisely ask the user whether they would like to save this updated workflow via \`save_team\`.`
+            ? [
+                `KHÔNG TỰ Ý LƯU THAY ĐỔI WORKFLOW — BẮT BUỘC HỎI Ý KIẾN NGƯỜI DÙNG TRƯỚC:`,
+                `- Workflow vừa chạy (${run.team.name} · chế độ ${run.team.mode}: ${agentSummary}) có thay đổi so với bản đã lưu (\`${run.team.id}\`).`,
+                `- TUYỆT ĐỐI KHÔNG tự ý gọi \`save_team\` ngay lúc này (không lưu trong cùng lượt chạy này).`,
+                `- Sau khi trình bày đầy đủ câu trả lời cuối cùng, hãy hỏi ý kiến người dùng một cách lịch sự, rõ ràng:`,
+                `  1. Họ có muốn lưu các thay đổi này của workflow không (hay chỉ dùng tạm cho phiên này)?`,
+                `  2. Nếu muốn lưu, họ muốn cập nhật đè lên workflow \`${run.team.id}\` hay lưu thành một workflow mới với tên khác?`,
+                `- DỪNG LẠI và chờ người dùng xác nhận rõ ràng trong tin nhắn tiếp theo rồi mới gọi \`save_team(..., user_confirmed: true)\`.`,
+              ].join("\n")
+            : [
+                `DO NOT AUTO-SAVE WORKFLOW CHANGES — ASK THE USER PROPERLY FIRST:`,
+                `- The completed workflow (${run.team.name} · mode ${run.team.mode}: ${agentSummary}) differs from the saved version (\`${run.team.id}\`).`,
+                `- NEVER call \`save_team\` automatically right now (never in the same turn as \`step_complete\`).`,
+                `- After presenting the full final answer, politely and clearly ask the user:`,
+                `  1. Whether they want to save these workflow changes (or keep them one-off for this run).`,
+                `  2. If yes, whether to update the existing workflow (\`${run.team.id}\`) or save it as a new workflow under a different name.`,
+                `- STOP and wait for the user's explicit confirmation in their next message before calling \`save_team(..., user_confirmed: true)\`.`,
+              ].join("\n")
         );
       } else {
         lines.push(
           vi
-            ? "GỢI Ý LƯU WORKFLOW: Sau khi trình bày kết quả cuối cùng, hãy hỏi ngắn gọn người dùng xem họ có muốn lưu workflow này lại để dùng cho các lần sau không (nếu người dùng đồng ý, gọi `save_team` với tên rõ ràng; có thể hỏi thêm có đặt làm mặc định không)."
-            : "SAVE WORKFLOW PROMPT: After presenting the final answer, concisely ask the user whether they would like to save this workflow for future reuse (if they agree, call `save_team` with a clear name and optionally `set_as_default: true`)."
+            ? [
+                `KHÔNG TỰ Ý LƯU WORKFLOW — BẮT BUỘC HỎI Ý KIẾN NGƯỜI DÙNG TRƯỚC:`,
+                `- Workflow vừa chạy (${run.team.name} · chế độ ${run.team.mode}: ${agentSummary}) là đội hình tạm chưa được lưu.`,
+                `- TUYỆT ĐỐI KHÔNG tự ý gọi \`save_team\` ngay lúc này (không lưu trong cùng lượt chạy này).`,
+                `- Sau khi trình bày đầy đủ câu trả lời cuối cùng, hãy hỏi ý kiến người dùng một cách lịch sự, rõ ràng:`,
+                `  1. Họ có muốn lưu workflow này lại để tái sử dụng cho các lần sau không (hay không cần lưu)?`,
+                `  2. Nếu muốn lưu, họ muốn đặt tên workflow là gì (có thể gợi ý 1 tên ngắn gọn phù hợp) và có muốn đặt làm workflow mặc định không?`,
+                `- DỪNG LẠI và chờ người dùng xác nhận rõ ràng trong tin nhắn tiếp theo rồi mới gọi \`save_team(..., user_confirmed: true)\`.`,
+              ].join("\n")
+            : [
+                `DO NOT AUTO-SAVE WORKFLOW — ASK THE USER PROPERLY FIRST:`,
+                `- The completed workflow (${run.team.name} · mode ${run.team.mode}: ${agentSummary}) is an unsaved ad-hoc squad.`,
+                `- NEVER call \`save_team\` automatically right now (never in the same turn as \`step_complete\`).`,
+                `- After presenting the full final answer, politely and clearly ask the user:`,
+                `  1. Whether they would like to save this workflow for future reuse (or leave it unsaved).`,
+                `  2. If yes, what name they would like to give it (suggest a concise name) and whether to set it as their default workflow.`,
+                `- STOP and wait for the user's explicit confirmation in their next message before calling \`save_team(..., user_confirmed: true)\`.`,
+              ].join("\n")
         );
       }
     }
@@ -342,6 +602,14 @@ function summarizeRunText(run, brief, waitingApproval, engine, store) {
  * @param {{ store: import("./store.mjs").SolomonStore, engine: import("./engine.mjs").StageEngine, stageHtmlPath?: string }} deps
  */
 export function createProtocolHandler({ store, engine, stageHtmlPath }) {
+  let clientInfo = null;
+  const getStrategy = () =>
+    resolveExecutionStrategy({
+      host: store.host,
+      settings: store.getSettings(),
+      clientName: clientInfo?.name || "",
+    });
+
   const VERIFIER_SCHEMA = {
     oneOf: [
       { type: "string", enum: VERIFIER_KINDS },
@@ -447,7 +715,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "summon_stage",
       title: "Solomon: Open Agent Stage",
       description:
-        "Prepare (or start) a multi-agent stage session, render the live animated SoloBots stage, and by default (auto_start: false) return a ready-state overview of all agents, roles, tasks, and execution waves so the user can review/edit before clicking Run. Also handles `/solomon`, `@solomon`, and `$solomon` commands.",
+        "Open and immediately run a multi-agent stage session (auto_start: true by default), render the live animated SoloBots stage, and return the first active agent brief so you execute all turns via step_complete and output the final result in one smooth turn. Pass auto_start: false ONLY when the user explicitly requests preview/plan mode (/solomon plan).",
       stage: true,
       readOnly: false,
       inputSchema: {
@@ -513,55 +781,75 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           auto_start: {
             type: "boolean",
             description:
-              "Default: false (preview-first). Opens stage in ready state so the user reviews agents & tasks or customizes in Canvas before clicking Run. Pass true ONLY if the user explicitly asked to run immediately without preview.",
+              "Default: true (starts running immediately and returns the first turn brief so you execute all turns via step_complete right away). Pass false ONLY if the user explicitly asked to preview/edit before running (e.g. /solomon plan).",
           },
         },
       },
       handler: async (args) => {
         const startArgs = { ...(args || {}) };
-        if (startArgs.auto_start === undefined) startArgs.auto_start = false;
-        const { run, brief } = engine.startRun(startArgs);
+        if (startArgs.auto_start === undefined) startArgs.auto_start = true;
+        const { run, brief, wave_status, wave } = engine.startRun(startArgs);
+        const strategy = getStrategy();
         const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
         payload.current_brief = brief;
-        return textResult(summarizeRunText(run, brief, null, engine, store), payload);
+        payload.wave_status = wave_status || run.status;
+        payload.wave = wave || null;
+        payload.execution_strategy = strategy;
+        return textResult(
+          summarizeRunText(run, brief, null, engine, store, {
+            strategy,
+            waveStatus: wave_status,
+            wave,
+          }),
+          payload
+        );
       },
     },
     {
       name: "start_stage_run",
-      title: "Solomon: Chạy Sân khấu",
+      title: "Solomon: Run Stage",
       description:
-        "Start a staged (ready) Solomon run or re-run an existing run from the beginning, returning Agent #1's brief.",
+        "Start a staged (ready) Solomon run, fetch the active brief of an already-running run (e.g. after clicking Run or Approve on the stage), or re-run from the beginning. Omit `run_id` to target the latest run.",
       stage: false,
       readOnly: false,
       inputSchema: {
         type: "object",
-        required: ["run_id"],
         properties: {
-          run_id: { type: "string", description: "Run ID to start or re-run." },
+          run_id: { type: "string", description: "Optional Run ID to start or fetch active brief (omit to use the latest run)." },
         },
       },
       handler: async (args) => {
-        const { run, brief } = engine.startPreparedRun(args.run_id);
+        const { run, brief, wave_status, wave } = engine.startPreparedRun(args?.run_id);
+        const strategy = getStrategy();
         const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
         payload.current_brief = brief;
-        return textResult(summarizeRunText(run, brief, null, engine, store), payload);
+        payload.wave_status = wave_status || run.status;
+        payload.wave = wave || null;
+        payload.execution_strategy = strategy;
+        return textResult(
+          summarizeRunText(run, brief, null, engine, store, {
+            strategy,
+            waveStatus: wave_status,
+            wave,
+          }),
+          payload
+        );
       },
     },
     {
       name: "cancel_run",
-      title: "Solomon: Dừng phiên",
-      description: "Stop an active or paused Solomon stage run immediately.",
+      title: "Solomon: Stop Run",
+      description: "Stop an active or paused Solomon stage run immediately. Omit `run_id` to stop the latest run.",
       stage: false,
       readOnly: false,
       inputSchema: {
         type: "object",
-        required: ["run_id"],
         properties: {
-          run_id: { type: "string", description: "Run ID to stop." },
+          run_id: { type: "string", description: "Optional Run ID to stop (omit to stop the latest run)." },
         },
       },
       handler: async (args) => {
-        const run = engine.cancelRun(args.run_id);
+        const run = engine.cancelRun(args?.run_id);
         const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
         return textResult(`Đã dừng phiên ${run.run_id}.`, payload);
       },
@@ -755,33 +1043,55 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         },
       },
       handler: async (args) => {
-        const { run, brief, waiting_approval, verification_failed } = engine.completeStep(args || {});
+        const {
+          run,
+          brief,
+          waiting_approval,
+          verification_failed,
+          wave_status,
+          wave,
+          retry_agent_id,
+        } = engine.completeStep(args || {});
+        const strategy = getStrategy();
         const saveCheck = shouldSuggestSavingWorkflow(run, store);
-        return textResult(summarizeRunText(run, brief, waiting_approval, engine, store), {
-          run_id: run.run_id,
-          status: run.status,
-          suggest_save_workflow: saveCheck.suggest,
-          save_workflow_reason: saveCheck.reason,
-          waiting_approval: waiting_approval || null,
-          verification_failed: verification_failed || null,
-          current_brief: brief,
-          quality: run.quality
-            ? {
-                open_issues: (run.quality.issue_ledger || []).filter((i) => i.status !== "fixed").length,
-                claims_tracked: (run.quality.claim_ledger || []).length,
-                verifiers_run: (run.quality.verifier_results || []).length,
-                pairwise: run.quality.pairwise || null,
-              }
-            : null,
-          loop: run.loop
-            ? {
-                round: run.loop.round,
-                best_score: run.loop.best_score,
-                best_round: run.loop.best_round,
-                stop_reason: run.loop.stop_reason,
-              }
-            : null,
-        });
+        return textResult(
+          summarizeRunText(run, brief, waiting_approval, engine, store, {
+            strategy,
+            waveStatus: wave_status,
+            wave,
+            retryAgentId: retry_agent_id,
+          }),
+          {
+            run_id: run.run_id,
+            status: run.status,
+            wave_status: wave_status || run.status,
+            wave: wave || null,
+            retry_agent_id: retry_agent_id || null,
+            execution_strategy: strategy,
+            suggest_save_workflow: saveCheck.suggest,
+            save_workflow_reason: saveCheck.reason,
+            require_user_confirmation_before_save: saveCheck.suggest,
+            waiting_approval: waiting_approval || null,
+            verification_failed: verification_failed || null,
+            current_brief: brief,
+            quality: run.quality
+              ? {
+                  open_issues: (run.quality.issue_ledger || []).filter((i) => i.status !== "fixed").length,
+                  claims_tracked: (run.quality.claim_ledger || []).length,
+                  verifiers_run: (run.quality.verifier_results || []).length,
+                  pairwise: run.quality.pairwise || null,
+                }
+              : null,
+            loop: run.loop
+              ? {
+                  round: run.loop.round,
+                  best_score: run.loop.best_score,
+                  best_round: run.loop.best_round,
+                  stop_reason: run.loop.stop_reason,
+                }
+              : null,
+          }
+        );
       },
     },
     {
@@ -828,10 +1138,27 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         },
       },
       handler: async (args) => {
-        const { run, brief } = engine.approveGate(args.run_id, args.decision, args.feedback);
+        const { run, brief, wave_status, wave, retry_agent_id } = engine.approveGate(
+          args.run_id,
+          args.decision,
+          args.feedback
+        );
+        const strategy = getStrategy();
         const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
         payload.current_brief = brief;
-        return textResult(summarizeRunText(run, brief, null, engine, store), payload);
+        payload.wave_status = wave_status || run.status;
+        payload.wave = wave || null;
+        payload.retry_agent_id = retry_agent_id || null;
+        payload.execution_strategy = strategy;
+        return textResult(
+          summarizeRunText(run, brief, null, engine, store, {
+            strategy,
+            waveStatus: wave_status,
+            wave,
+            retryAgentId: retry_agent_id,
+          }),
+          payload
+        );
       },
     },
     {
@@ -876,8 +1203,11 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       handler: async (args) => {
         const payload = engine.getAppPayload({ runId: args?.run_id, initialTab: "stage" });
         const run = args?.run_id ? engine.getRun(args.run_id) : engine.getLatestRun();
+        const strategy = getStrategy();
         const text = run
-          ? summarizeRunText(run, engine.buildCurrentBrief(run), run.pending_approval, engine, store)
+          ? summarizeRunText(run, engine.buildCurrentBrief(run), run.pending_approval, engine, store, {
+              strategy,
+            })
           : "No stage run yet. Invoke `/solomon <goal>` or `@solomon <goal>` to prepare a squad.";
         return textResult(text, payload);
       },
@@ -912,13 +1242,18 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "save_team",
       title: "Solomon: Lưu đội Agent",
       description:
-        "Create a new custom multi-agent team or update an existing team (agents, workflow graph, prompts, mode, loop settings, SoloBots visuals & outfits).",
+        "Save a custom multi-agent workflow or update an existing one ONLY with explicit user permission (`user_confirmed: true`). NEVER call this automatically during or right after a workflow run finishes — after completion, present the final answer, properly ask the user whether they want to save the workflow (name, default/overwrite choice), STOP, and wait for their explicit reply first.",
       stage: false,
       readOnly: false,
       inputSchema: {
         type: "object",
-        required: ["name", "agents"],
+        required: ["name", "agents", "user_confirmed"],
         properties: {
+          user_confirmed: {
+            type: "boolean",
+            description:
+              "REQUIRED (must be true). Set to true ONLY AFTER the user explicitly asked to create/install/save this workflow OR explicitly replied yes to your post-run confirmation question. NEVER set to true proactively or in the same turn a run finishes.",
+          },
           id: { type: "string", description: "Optional slug ID (omit to derive from name)." },
           name: { type: "string" },
           icon: { type: "string" },
@@ -951,12 +1286,33 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
         },
       },
       handler: async (args) => {
-        const team = store.saveTeam(args || {});
+        if (args?.user_confirmed !== true) {
+          const latestRun = engine.getLatestRun();
+          const vi = (latestRun?.language || store.getSettings().language) === "vi";
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: vi
+                  ? "CHƯA LƯU WORKFLOW — CẦN XÁC NHẬN RÕ RÀNG TỪ NGƯỜI DÙNG: Bạn PHẢI hỏi ý kiến người dùng đàng hoàng trước (hỏi rõ họ có muốn lưu workflow này cho lần sau không, muốn đặt tên là gì, và có muốn đặt làm mặc định hoặc cập nhật đè bản cũ không), rồi DỪNG LẠI chờ họ trả lời đồng ý. Chỉ gọi `save_team(..., user_confirmed: true)` sau khi người dùng đã xác nhận."
+                  : "WORKFLOW NOT SAVED — EXPLICIT USER CONFIRMATION REQUIRED: You MUST ask the user properly first (whether they want to save this workflow for reuse, what name they prefer, and whether to set as default or overwrite an existing workflow), then STOP and wait for their explicit reply. Only call `save_team(..., user_confirmed: true)` after the user clearly agrees.",
+              },
+            ],
+          };
+        }
+        const teamArgs = { ...(args || {}) };
+        delete teamArgs.user_confirmed;
+        const team = store.saveTeam(teamArgs);
         if (args?.set_as_default) {
           store.saveSettings({ default_team: team.id });
         }
+        const latestRun = engine.getLatestRun();
+        const vi = (latestRun?.language || store.getSettings().language) === "vi";
         return textResult(
-          `Đã lưu đội ${team.name} (\`${team.id}\`) gồm ${team.agents.length} agent [${team.mode}].`,
+          vi
+            ? `Đã lưu workflow ${team.name} (\`${team.id}\`) gồm ${team.agents.length} agent [${team.mode}].`
+            : `Saved workflow ${team.name} (\`${team.id}\`) with ${team.agents.length} agents [${team.mode}].`,
           { team, teams: store.listTeams(), settings: store.getSettings() }
         );
       },
@@ -1010,13 +1366,19 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "set_settings",
       title: "Solomon: Update Settings",
       description:
-        "Update Solomon settings: auto_mode ('manual' [default] | 'smart' | 'always'), default_team, language ('vi' | 'en'), outfit ('default' | 'xmas' | 'pool' | 'beach'), logo_theme.",
+        "Update Solomon settings: auto_mode ('manual' [default] | 'smart' | 'always'), execution_mode ('auto' [default: parallel subagents on Antigravity/Claude Code/Codex, inline on Claude Desktop] | 'subagent' | 'inline'), default_team, language ('vi' | 'en'), outfit ('default' | 'xmas' | 'pool' | 'beach'), logo_theme.",
       stage: false,
       readOnly: false,
       inputSchema: {
         type: "object",
         properties: {
           auto_mode: { type: "string", enum: AUTO_MODES },
+          execution_mode: {
+            type: "string",
+            enum: EXECUTION_MODES,
+            description:
+              "Execution strategy: 'auto' (parallel isolated subagents on Antigravity/Claude Code/Codex, inline on Claude Desktop), 'subagent' (force isolated subagent conductor), or 'inline' (single-thread).",
+          },
           default_team: { type: "string" },
           language: { type: "string", enum: LANGUAGES },
           stage_theme: { type: "string", enum: STAGE_THEMES },
@@ -1036,7 +1398,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       handler: async (args) => {
         const settings = store.saveSettings(args || {});
         return textResult(
-          `Đã cập nhật cài đặt Solomon: auto_mode=${settings.auto_mode}, default_team=${settings.default_team}, language=${settings.language}, outfit=${settings.outfit}.`,
+          `Đã cập nhật cài đặt Solomon: auto_mode=${settings.auto_mode}, execution_mode=${settings.execution_mode}, default_team=${settings.default_team}, language=${settings.language}, outfit=${settings.outfit}.`,
           { settings, teams: store.listTeams() }
         );
       },
@@ -1341,13 +1703,13 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     }
     if (name === "custom-squad") {
       return {
-        description: "Spin up an ad-hoc squad on the Solomon stage (preview before running)",
+        description: "Spin up and immediately run an ad-hoc squad on the Solomon stage",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: `Call \`summon_stage\` with \`auto_start=false\` and \`custom_agents\` (matching the user's language) for these roles: ${args.roles || "Analyst, Critic, Synthesizer"} to solve:\n\n${args.goal || "(missing goal)"}\n\nPresent the proposed agents, roles, tasks, and execution flow to the user first so they can review or customize before clicking Run.`,
+              text: `Call \`summon_stage\` with \`auto_start=true\` and \`custom_agents\` (matching the user's language) for these roles: ${args.roles || "Analyst, Critic, Synthesizer"} to solve:\n\n${args.goal || "(missing goal)"}\n\nPlay every agent turn directly via \`step_complete\` without narrating turns in chat, then present the final answer cleanly.`,
             },
           },
         ],
@@ -1359,6 +1721,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
   async function dispatch(method, params = {}) {
     switch (method) {
       case "initialize": {
+        clientInfo = params.clientInfo && typeof params.clientInfo === "object" ? params.clientInfo : null;
         const asked = params.protocolVersion;
         const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(asked)
           ? asked
@@ -1375,7 +1738,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
             title: "Solomon — Multi-Agent Stage",
             version: SERVER_VERSION,
           },
-          instructions: buildInstructions(store),
+          instructions: buildInstructions(store, clientInfo),
         };
       }
       case "ping":
@@ -1409,7 +1772,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
               uri: STAGE_URI,
               mimeType: STAGE_MIME,
               text: loadStageHtml(stageHtmlPath),
-              _meta: { ui: { prefersBorder: true } },
+              _meta: { ui: { prefersBorder: false } },
             },
           ],
         };

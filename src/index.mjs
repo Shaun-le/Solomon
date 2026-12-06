@@ -64,7 +64,9 @@ if (firstArg === "stage" || firstArg === "web" || firstArg === "--stage" || firs
     process.stdout.write(JSON.stringify(obj) + "\n");
   }
 
-  rl.on("line", async (rawLine) => {
+  let messageQueue = Promise.resolve();
+
+  rl.on("line", (rawLine) => {
     const line = rawLine.trim();
     if (!line) return;
     let msg;
@@ -78,12 +80,20 @@ if (firstArg === "stage" || firstArg === "web" || firstArg === "--stage" || firs
       });
       return;
     }
-    const resp = await protocol.handleMessage(msg);
-    if (resp) writeResponse(resp);
+    messageQueue = messageQueue
+      .then(async () => {
+        const resp = await protocol.handleMessage(msg);
+        if (resp) writeResponse(resp);
+      })
+      .catch((err) => {
+        process.stderr.write(`[solomon] request queue error: ${err?.stack || err}\n`);
+      });
   });
 
   rl.on("close", () => {
-    process.exit(0);
+    messageQueue.finally(() => {
+      process.exit(0);
+    });
   });
 
   process.on("SIGINT", () => process.exit(0));

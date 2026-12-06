@@ -33,6 +33,7 @@ function copyMinimalRepo(dest) {
   }
   fs.copyFileSync(path.join(root, "src", "ui", "stage.html"), path.join(dest, "src", "ui", "stage.html"));
   fs.copyFileSync(path.join(root, "scripts", "build.mjs"), path.join(dest, "scripts", "build.mjs"));
+  fs.copyFileSync(path.join(root, "scripts", "install-antigravity.mjs"), path.join(dest, "scripts", "install-antigravity.mjs"));
   fs.copyFileSync(path.join(root, "scripts", "launcher.mjs"), path.join(dest, "scripts", "launcher.mjs"));
   fs.copyFileSync(path.join(root, "skills", "solomon", "SKILL.md"), path.join(dest, "skills", "solomon", "SKILL.md"));
   fs.copyFileSync(path.join(root, "package.json"), path.join(dest, "package.json"));
@@ -104,6 +105,7 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes ONLY ac
       env: {
         ...process.env,
         HOME: fakeHome,
+        USERPROFILE: fakeHome,
         SOLOMON_HOST: "antigravity",
         SOLOMON_AUTO_UPDATE: "true",
         SOLOMON_UPDATE_TIMEOUT_MS: "5000",
@@ -140,19 +142,24 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes ONLY ac
     assert.equal(responses[0].result.serverInfo.name, "solomon");
     assert.equal(responses[0].result.serverInfo.version, "2.9.9-synced");
 
-    // Verify ONLY Antigravity's skill was refreshed; Claude & Codex skills remain completely untouched!
+    // Verify ONLY Antigravity's skill & rules were refreshed; Claude & Codex skills remain completely untouched!
     const syncedAgySkill = fs.readFileSync(
       path.join(fakeAgyDir, "skills", "solomon", "SKILL.md"),
       "utf8"
     );
     assert.match(syncedAgySkill, /synced-v2\.9\.9/);
+    const syncedAgyRules = fs.readFileSync(
+      path.join(fakeAgyDir, "rules", "AGENTS.md"),
+      "utf8"
+    );
+    assert.match(syncedAgyRules, /NEVER call `save_team` automatically/);
     assert.equal(fs.readFileSync(fakeClaudeSkill, "utf8"), "claude-pinned-v1\n");
     assert.equal(fs.readFileSync(fakeCodexSkill, "utf8"), "codex-pinned-v1\n");
 
     // Verify user's private local data was NEVER modified
     assert.equal(fs.readFileSync(privateGraphPath, "utf8"), privateMarker);
   } finally {
-    if (child && !child.killed) {
+    if (child && child.exitCode === null && !child.killed) {
       child.stdin.end();
       child.kill("SIGTERM");
       await new Promise((resolve) => child.once("exit", resolve));

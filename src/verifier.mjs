@@ -469,11 +469,14 @@ function verifyCommand(spec, { settings, cwd }) {
     };
   }
   try {
-    execFileSync(argv[0], argv.slice(1), {
+    const cmd = argv[0] === "node" ? process.execPath : argv[0];
+    const useShell = process.platform === "win32" && (cmd === "npm" || cmd === "npx");
+    execFileSync(cmd, argv.slice(1), {
       cwd: cwd || process.cwd(),
       stdio: ["ignore", "pipe", "pipe"],
       timeout: spec.timeout_ms || 15_000,
       encoding: "utf8",
+      ...(useShell ? { shell: true } : {}),
     });
     return { kind: "command", passed: true, failures: [] };
   } catch (err) {

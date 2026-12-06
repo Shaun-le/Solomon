@@ -29,9 +29,15 @@ export const ANTIGRAVITY_RULES_MD = `# Solomon Multi-Agent Stage
 When the \`solomon_stage\` MCP server is connected, honor these behaviors cleanly:
 
 - **Explicit trigger only (\`/solomon\` or \`@solomon\`)**: By default (\`auto_mode = manual\`), NEVER auto-trigger Solomon on ordinary prompts. Only invoke Solomon MCP tools when the user explicitly writes \`/solomon\` or \`@solomon\` (case-insensitive) or explicitly asks to use Solomon. Honor \`/solomon\` / \`@solomon\` immediately even in \`manual\` mode.
-- **Preview before running**: When summoned via \`summon_stage\`, open the stage in \`ready\` state (\`auto_start: false\`, the default) FIRST. Briefly present the proposed multi-agent system (agents, roles, responsibilities, and sequential/parallel execution flow) so the user can review or customize in Canvas (\`Customize\`) or chat. Do NOT run \`step_complete\` until the user clicks **Run** or confirms in chat.
-- **Zero pre-installed workflows & save after completion**: Solomon ships with no built-in workflows. When the user asks to create or install a workflow in chat, design tailored agents and save them with \`save_team\`. When running \`summon_stage\` before any workflow is installed, compose 2–5 tailored \`custom_agents\` on the fly, present them for review first, and after the task completes concisely ask the user whether they would like to save this workflow via \`save_team\` for future reuse.
-- **Match user language**: Always compose agent names, roles, prompts, preview summaries, \`speech\` labels, and \`output\` in the language of the user's question (Vietnamese if asked in Vietnamese, English if asked in English).
+- **Run immediately by default**: When summoned via \`summon_stage\`, start running immediately (\`auto_start: true\`, the default) and execute every active wave directly until \`completed\` — do NOT pause in \`ready\` state, do NOT ask the user to click Run / send \`Chạy\`, and do NOT dump a pre-run squad description or narrate intermediate turns in chat. Let the animated stage show live progress and present only the final answer once \`completed\`. Only use \`auto_start: false\` (preview before running) when the user explicitly uses \`/solomon plan ...\` or explicitly asks to review/edit before running.
+- **True Parallel Subagent Conductor (\`invoke_subagent\`)**: Whenever a Solomon wave returns \`parallel_briefs\` (\`>= 2\` agents, e.g. \`graph\`, \`debate\`, \`explore_prune\`) OR \`isolation.required === true\` (\`critique\`, \`pairwise_judge\`, \`rebuttal\`), act as the **Conductor** instead of self-roleplaying in the main thread:
+  - Launch ALL agents in \`parallel_briefs\` **concurrently in ONE turn** via \`invoke_subagent\`, passing each agent's \`SUBAGENT_PROMPT\` (\`subagent_prompt\`) **verbatim** as \`Prompt\` (\`Role\`: \`<agent_name> — <role>\`, \`TypeName\`: \`"research"\` for read-only analysis/critique or \`"self"\` when file edits/commands are required; add \`Workspace: "share"\` when multiple agents edit files concurrently).
+  - After launching the parallel batch, **stop calling tools** to wait for reactive wakeup messages (never poll). As each subagent returns JSON, parse its fields (\`speech\`, \`output\`, and phase fields) and immediately submit \`step_complete\` for that \`agent_id\` so its SoloBot turns \`done\` live on the Stage.
+  - **Anti-Duplicate-Spawn**: When \`step_complete\` returns \`wave_status: "waiting_siblings"\`, NEVER spawn duplicate subagents for remaining running siblings — stop calling tools and wait for their replies. When \`step_complete\` returns \`wave_status: "retry_agent"\`, retry ONLY \`retry_agent_id\` (via \`send_message\` or a single retry subagent).
+  - Lightweight control turns (\`preflight\`, \`route\`) may run inline via \`step_complete\`.
+- **Clean resume on Run / Approval**: When the user clicks **Run** (from \`/solomon plan\`, Canvas, or re-run, sending \`Run\` / \`Chạy\`) or clicks **Approve** / **Revise** on an approval gate, immediately call \`start_stage_run\` (you may omit \`run_id\` to target the latest active run, including any Canvas edits) and execute every remaining wave via isolated subagents + \`step_complete\` until \`completed\`.
+- **Zero pre-installed workflows & strict user confirmation before saving**: Solomon ships with no built-in workflows. Only save a workflow via \`save_team(..., user_confirmed: true)\` when the user EXPLICITLY asks to create/install/save one (e.g. \`/solomon create ...\`) or explicitly replies yes after being asked. When running \`summon_stage\` without a saved workflow, compose 2–5 tailored \`custom_agents\` on the fly (never call \`save_team\` up front) and run them right away. After ANY run completes with an unsaved or modified workflow, **NEVER call \`save_team\` automatically** (never in the same turn as \`step_complete\`); instead, present the final answer, properly ask the user in their language whether they want to save the workflow for reuse (suggesting a clear name and asking about default or overwrite vs save-as-new options), **STOP**, and wait for their explicit reply before calling \`save_team(..., user_confirmed: true)\`.
+- **Match user language**: Always compose agent names, roles, prompts, \`speech\` labels, and \`output\` in the language of the user's question (Vietnamese if asked in Vietnamese, English if asked in English).
 - **Clean stage updates**: When stepping through agents via \`step_complete\`, keep \`speech\` to a brief 2–5 word activity phrase and put the full substantive work in \`output\`.
 - **Silent memory**: Do not announce or dump Solomon's background Knowledge Graph unless the user explicitly asks or invokes \`/solomon memory\` / \`/solomon forget\`.
 `;
@@ -42,12 +48,13 @@ Minimalist animated multi-agent stage and visual workflow canvas inside Google A
 
 ## Quick Commands (\`/solomon\` or \`@solomon\`)
 
-- \`/solomon <goal>\` or \`@solomon <goal>\` — prepare your workflow (or ad-hoc squad) for review before clicking \`Run\`
+- \`/solomon <goal>\` or \`@solomon <goal>\` — run your workflow (or ad-hoc squad) immediately on stage and return the final result
+- \`/solomon plan <goal>\` — preview & edit the squad on Canvas before clicking \`Run\`
 - \`/solomon create <description>\` — design and install a custom multi-agent workflow via chat
-- \`/solomon debate <topic>\` — prepare a multi-perspective Debate Council (\`debate\` mode)
-- \`/solomon loop <task>\` — prepare a scored Critic–Refiner loop (\`critic_loop\` mode)
-- \`/solomon explore <goal>\` — prepare Explore-Prune divergence, pairwise judging & crossover
-- \`/solomon graph <goal>\` — prepare parallel DAG branches converging to a synthesis
+- \`/solomon debate <topic>\` — run a multi-perspective Debate Council (\`debate\` mode)
+- \`/solomon loop <task>\` — run a scored Critic–Refiner loop (\`critic_loop\` mode)
+- \`/solomon explore <goal>\` — run Explore-Prune divergence, pairwise judging & crossover
+- \`/solomon graph <goal>\` — run parallel DAG branches converging to a synthesis
 - \`/solomon studio\` — open the visual Workflow Canvas customizer
 
 You can also open **Solomon Stage** or **Solomon Canvas** from Antigravity's Side Pane (\`+\` menu) or Left Sidebar.
@@ -184,8 +191,13 @@ export function installAntigravityPlugin({
   };
 }
 
-const isDirectRun =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+function samePath(a, b) {
+  const normA = path.resolve(a);
+  const normB = path.resolve(b);
+  return process.platform === "win32" ? normA.toLowerCase() === normB.toLowerCase() : normA === normB;
+}
+
+const isDirectRun = Boolean(process.argv[1]) && samePath(process.argv[1], fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   const args = process.argv.slice(2);

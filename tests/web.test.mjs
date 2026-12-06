@@ -85,6 +85,7 @@ test("Local Web Stage handler serves UI, syncs live runs across processes, and e
     const index = await invokeHandler(handler, { url: "/" });
     assert.equal(index.status, 200);
     assert.match(index.text, /<iframe id="stageFrame" src="\/stage\.html"/);
+    assert.match(index.text, /frame\.style\.height = Math\.ceil\(h\) \+ "px"/);
     const scriptMatch = index.text.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch, "wrapper HTML must contain an inline <script> block");
     assert.doesNotThrow(() => new Function(scriptMatch[1]), "wrapper script must be valid JS");
@@ -92,6 +93,12 @@ test("Local Web Stage handler serves UI, syncs live runs across processes, and e
     const stage = await invokeHandler(handler, { url: "/stage.html" });
     assert.equal(stage.status, 200);
     assert.match(stage.text, /ui\/initialize/);
+    assert.match(stage.text, /data-ready-brief/);
+    assert.doesNotMatch(stage.text, /I clicked Run on the Solomon stage/);
+    assert.doesNotMatch(stage.text, /Tôi đã bấm Run trên sân khấu Solomon/);
+    const stageScriptMatch = stage.text.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(stageScriptMatch, "stage.html must contain an inline <script> block");
+    assert.doesNotThrow(() => new Function(stageScriptMatch[1]), "stage.html script must be valid JS");
 
     // Simulate a separate Codex CLI MCP process creating a workflow & starting a run
     const cliStore = new SolomonStore({ dataDir: dir });

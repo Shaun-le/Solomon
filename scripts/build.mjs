@@ -34,7 +34,9 @@ for (const file of modules) {
   fs.copyFileSync(path.join(srcDir, file), path.join(serverDir, file));
 }
 fs.copyFileSync(path.join(srcDir, "ui", "stage.html"), path.join(serverDir, "stage.html"));
-fs.chmodSync(path.join(serverDir, "index.mjs"), 0o755);
+if (process.platform !== "win32") {
+  fs.chmodSync(path.join(serverDir, "index.mjs"), 0o755);
+}
 
 // Generate 128x128 pixel-art icon.png (new 20x23 SoloBots Solomon actor, no crown)
 const iconPath = path.join(root, "icon.png");

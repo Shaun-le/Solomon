@@ -227,8 +227,13 @@ export function installCodex({
   };
 }
 
-const isDirectRun =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+function samePath(a, b) {
+  const normA = path.resolve(a);
+  const normB = path.resolve(b);
+  return process.platform === "win32" ? normA.toLowerCase() === normB.toLowerCase() : normA === normB;
+}
+
+const isDirectRun = Boolean(process.argv[1]) && samePath(process.argv[1], fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   const args = process.argv.slice(2);
