@@ -64,7 +64,9 @@ test("installAntigravityPlugin writes a compliant Antigravity plugin bundle and 
     assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_AUTO_MODE, "manual");
     assert.equal(mcpConfig.mcpServers.stage.env.SOLOMON_LANGUAGE, "en");
     assert.match(rulesText, /@solomon/);
-    assert.match(rulesText, /Preview-first by default/);
+    assert.match(rulesText, /Mandatory workflow confirmation before running/);
+    assert.doesNotMatch(rulesText, /\/solomon now/);
+    assert.doesNotMatch(skillText, /\/solomon now/);
     assert.match(rulesText, /invoke_subagent/);
     assert.match(rulesText, /waiting_siblings/);
     assert.match(rulesText, /NEVER call `save_team` automatically/);

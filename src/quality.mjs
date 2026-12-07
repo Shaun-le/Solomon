@@ -131,6 +131,41 @@ export function attachProducerResolutions(issueLedger, resolvedIssues, round) {
 }
 
 /**
+ * Record audit / red-team issues from non-loop turns (e.g. deep graph audit wave)
+ * directly into `issueLedger` so downstream synthesizers/refiners must address them.
+ */
+export function recordIssues(issueLedger, rawIssues, { round = 1, authorId = null } = {}) {
+  if (!Array.isArray(rawIssues) || !rawIssues.length) return [];
+  const added = [];
+  let nextNum = issueLedger.length + 1;
+  for (const rawIss of rawIssues.slice(0, 12)) {
+    if (!rawIss || typeof rawIss !== "object") continue;
+    const problem = cleanStr(rawIss.problem || rawIss.description || rawIss.message || "", 260);
+    if (!problem) continue;
+    const rawSev = String(rawIss.severity || "major").toLowerCase();
+    const severity = ISSUE_SEVERITIES.includes(rawSev) ? rawSev : "major";
+    let id = cleanStr(rawIss.id, 16).toUpperCase() || `ISS-${nextNum++}`;
+    if (issueLedger.some((x) => x.id.toUpperCase() === id.toUpperCase())) {
+      id = `ISS-${nextNum++}`;
+    }
+    const entry = {
+      id,
+      severity,
+      location: cleanStr(rawIss.location || rawIss.quote_or_location || "", 120),
+      problem,
+      fix_hint: cleanStr(rawIss.fix_hint || rawIss.suggestion || "", 220),
+      status: "open",
+      raised_round: round,
+      updated_round: round,
+      ...(authorId ? { author_id: authorId } : {}),
+    };
+    issueLedger.push(entry);
+    added.push(entry);
+  }
+  return added;
+}
+
+/**
  * Evaluate a Critic turn deterministically:
  * - Server-computes weighted rubric score when `rubric_scores` is supplied.
  * - Enforces anti-sycophancy checks (no <target score with 0 issues; no >=9.0 round 1 without checked_points).

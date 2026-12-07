@@ -25,13 +25,11 @@ export const SLASH_MODE_ALIASES = {
 /**
  * Parse a `/solomon ...`, `@solomon ...`, or `$solomon ...` chat command or MCP prompt input.
  *
- * Supported forms:
- * - `/solomon <goal>` or `@solomon <goal>` -> prepare default workflow (or ad-hoc squad) in `ready` preview state (`auto_start: false`) so the user sees workflow info and can edit before clicking Run
- * - `/solomon now|run [@team_id|mode] <goal>` -> skip preview and start running immediately (`auto_start: true`)
+ * Supported forms (all summoning commands ALWAYS open in `ready` state for workflow confirmation before Run):
+ * - `/solomon <goal>` or `@solomon <goal>` -> prepare default workflow (or ad-hoc squad) in `ready` state so the user can confirm, add/adjust anything, and click Run
  * - `/solomon create|new|setup|install [description]` -> design & install a workflow via chat
- * - `/solomon debate|loop|explore|router|graph|pipeline <goal>` -> prepare squad in that mode in `ready` preview state (`auto_start: false`)
- * - `/solomon @<team_id> <goal>` -> prepare specific user-installed workflow in `ready` preview state (`auto_start: false`)
- * - `/solomon plan [@team_id|mode] <goal>` -> explicit alias for preview-first (`auto_start: false`)
+ * - `/solomon debate|loop|explore|router|graph|pipeline <goal>` -> prepare squad in that mode in `ready` state for confirmation before Run
+ * - `/solomon @<team_id> <goal>` -> prepare specific user-installed workflow in `ready` state for confirmation before Run
  * - `/solomon studio [team_id]` or `/solomon canvas [team_id]` -> open Workflow Canvas
  * - `/solomon teams` or `/solomon workflows` or `/solomon list` -> list installed workflows & settings
  * - `/solomon view [run_id]` -> reopen latest or specific stage run
@@ -47,7 +45,7 @@ export const SLASH_MODE_ALIASES = {
  *   team_id?: string,
  *   mode?: string,
  *   description?: string,
- *   auto_start?: boolean,
+ *   auto_start?: false,
  *   run_id?: string,
  *   topic?: string,
  * }}
@@ -101,30 +99,14 @@ export function parseSolomonCommand(rawInput) {
     return rest ? { action: "forget", topic: rest } : { action: "forget" };
   }
 
-  if (cmd === "now" || cmd === "run") {
-    if (!rest) return { action: "help" };
+  // Legacy/optional action prefixes (`plan`, `ready`, `draft`, `run`, `now`) all require workflow confirmation first (`auto_start: false`).
+  if (cmd === "plan" || cmd === "ready" || cmd === "draft" || cmd === "now" || cmd === "run") {
+    if (!rest) return { action: cmd === "now" || cmd === "run" ? "help" : "studio" };
     const inner = parseTarget(rest);
     if (!inner.goal) {
       if (inner.team_id) return { action: "studio", team_id: inner.team_id };
       if (inner.mode) return { action: "create", mode: inner.mode };
-      return { action: "help" };
-    }
-    return {
-      action: "summon",
-      ...(inner.team_id ? { team_id: inner.team_id } : {}),
-      ...(inner.mode ? { mode: inner.mode } : {}),
-      goal: inner.goal,
-      auto_start: true,
-    };
-  }
-
-  if (cmd === "plan" || cmd === "ready" || cmd === "draft") {
-    if (!rest) return { action: "studio" };
-    const inner = parseTarget(rest);
-    if (!inner.goal) {
-      if (inner.team_id) return { action: "studio", team_id: inner.team_id };
-      if (inner.mode) return { action: "create", mode: inner.mode };
-      return { action: "studio" };
+      return { action: cmd === "now" || cmd === "run" ? "help" : "studio" };
     }
     return {
       action: "summon",
@@ -184,7 +166,7 @@ export function buildSlashPromptMessage(rawInput, teams = []) {
   if (parsed.action === "create") {
     if (parsed.description) {
       return [
-        "Design a tailored Solomon multi-agent workflow based on the user's description and install it via `save_team(..., user_confirmed: true)` (2–8 agents with crisp role-specific prompts, the best orchestration `mode` among `pipeline`, `graph`, `debate`, `critic_loop`, `explore_prune`, `auto_router`, optional `rubric`/`verifiers`/`approval_after`/`graph`, and matching SoloBots visuals).",
+        "Design a deep, high-rigor Solomon multi-agent workflow based on the user's description and install it via `save_team(..., user_confirmed: true)` (for complex goals, design a 3–4 wave DAG with 4–7 agents: Wave 1 parallel specialists with orthogonal `prior_lens` & `output_hint` -> Wave 2 isolated `is_critic`/`is_judge` red-team/audit layer -> Wave 3 `is_synthesizer` wired with both Wave-2 critiques and Wave-1 skip-edges via explicit `graph.edges`, plus optional `rubric`/`verifiers`/`approval_after` and matching SoloBots visuals).",
         `User description: ${parsed.description}`,
         "After saving, briefly summarize the installed workflow and how to invoke it with `/solomon @<id> <goal>` or tweak it visually with `/solomon studio`.",
       ].join("\n\n");
@@ -225,46 +207,46 @@ export function buildSlashPromptMessage(rawInput, teams = []) {
   }
 
   if (parsed.action === "summon") {
-    const isPreview = parsed.auto_start !== true;
-    const stageAction = isPreview
-      ? "with `auto_start=false` (preview-first): do NOT run `step_complete` yet — the Stage card displays the full workflow overview (agents, roles, tasks, sequential/parallel waves) while ready and hides it automatically once the user clicks `Run` (on MCP App hosts stop with at most 1 short line; on terminal-only CLIs briefly summarize the agents & waves) and wait until they click `Run` or confirm"
-      : "with `auto_start=true` and immediately execute active waves via parallel isolated subagents (or inline on Claude Desktop) + `step_complete` without pausing for `Run` or narrating turns in chat, then present the final answer once completed (matching the user's question language)";
-    const autoParam = isPreview ? "auto_start=false" : "auto_start=true";
+    const stageAction =
+      "to prepare the workflow in `ready` state (MANDATORY confirmation before running — do NOT call `start_stage_run` or `step_complete` yet): STOP and ask the user to confirm the workflow and whether they want to add or adjust anything (via chat `update_run_team` or Canvas `Customize`) before clicking `Run` (on MCP App hosts keep your reply to 1–2 concise lines since the Stage card already displays the full squad & waves; on terminal-only CLIs briefly summarize the proposed agents & waves)";
 
     if (parsed.team_id) {
-      return `Call \`summon_stage\` (team_id="${parsed.team_id}", ${autoParam}) ${stageAction} for the following request:\n\n${parsed.goal}`;
+      return `Call \`summon_stage\` (team_id="${parsed.team_id}") ${stageAction} for the following request:\n\n${parsed.goal}`;
     }
 
     if (parsed.mode) {
       const matching = teams.filter((t) => t.mode === parsed.mode);
+      const depthHint =
+        parsed.mode === "graph"
+          ? "Design a deep 3–4 wave DAG (4–7 agents with orthogonal `prior_lens` + `output_hint`, Wave 1 parallel discovery -> Wave 2 isolated `is_critic`/`is_judge` red-team/audit -> Wave 3 `is_synthesizer` with skip-edges from Wave 1, explicit `graph.edges` including `__input__` and `__output__`, and optional `verifiers`/`rubric`)."
+          : `Compose 3–6 tailored \`custom_agents\` with \`mode="${parsed.mode}"\` matching the user's goal & language.`;
       const strategy = matching.length
-        ? `You may use an existing matching workflow (${matching.map((t) => `\`@${t.id}\``).join(", ")}) or compose 2–5 tailored \`custom_agents\` with \`mode="${parsed.mode}"\` matching the user's goal & language.`
-        : `Compose 2–5 tailored \`custom_agents\` with \`mode="${parsed.mode}"\` matching the user's goal & language (no pre-installed workflow needed).`;
-      return `Call \`summon_stage\` (${autoParam}) ${stageAction}. ${strategy}\n\nGoal:\n${parsed.goal}`;
+        ? `You may use an existing matching workflow (${matching.map((t) => `\`@${t.id}\``).join(", ")}) or ${depthHint}`
+        : `${depthHint} (No pre-installed workflow needed.)`;
+      return `Call \`summon_stage\` ${stageAction}. ${strategy}\n\nGoal:\n${parsed.goal}`;
     }
 
     if (teams.length > 0) {
-      return `Call \`summon_stage\` (${autoParam}) using the user's default workflow (or pick the best matching installed workflow) ${stageAction} for:\n\n${parsed.goal}`;
+      return `Call \`summon_stage\` using the user's default workflow (or pick the best matching installed workflow) ${stageAction} for:\n\n${parsed.goal}`;
     }
 
-    return `No workflows are installed yet. Compose 2–5 tailored \`custom_agents\` matching the user's goal & language, and automatically choose the best orchestration topology based on task dependencies (prefer parallel \`mode="graph"\` with \`graph.edges\`, \`debate\`, or \`explore_prune\` whenever roles/perspectives are independent; use \`critic_loop\` for iterative polishing, \`auto_router\` for specialist triage, or \`pipeline\` only when steps are strictly sequential), then call \`summon_stage\` (${autoParam}) ${stageAction}. NEVER call \`save_team\` automatically before or right after the run — after presenting the final answer, properly ask the user whether they would like to save this workflow (and preferred name / default option), STOP, and only call \`save_team(..., user_confirmed: true)\` after they explicitly confirm.\n\nGoal:\n${parsed.goal}`;
+    return `No workflows are installed yet. Compose tailored \`custom_agents\` matching the user's goal & language with adaptive depth: keep simple tasks lean (3–4 agents), and for complex research, strategy, business, product, or engineering goals design a **deep 3–4 wave DAG** (\`mode="graph"\`, 5–7 agents, explicit \`graph.edges\` with \`__input__\`/\`__output__\` and skip-edges): Wave 1 parallel specialists with distinct \`prior_lens\` & \`output_hint\` -> Wave 2 isolated Red-Team / Audit / Judge layer (\`is_critic: true\` and/or \`is_judge: true\`) -> Wave 3 Chief Synthesizer (\`is_synthesizer: true\`) reconciling raw Wave-1 evidence + Wave-2 critiques (+ optional Wave 4 QA/execution or \`verifiers\`/\`rubric\`). Use \`debate\`, \`explore_prune\`, \`critic_loop\`, \`auto_router\`, or \`pipeline\` when they fit better. Then call \`summon_stage\` ${stageAction}. NEVER call \`save_team\` automatically before or right after the run — after presenting the final answer, properly ask the user whether they would like to save this workflow (and preferred name / default option), STOP, and only call \`save_team(..., user_confirmed: true)\` after they explicitly confirm.\n\nGoal:\n${parsed.goal}`;
   }
 
   const teamLine = teams.length
     ? `Installed workflows: ${teams.map((t) => `\`@${t.id}\` (${t.name})`).join(", ")}.`
-    : "Installed workflows: none yet — describe the workflow you want in chat (or run `/solomon create <description>`) to install your first one, or run `/solomon <goal>` / `@solomon <goal>` to preview an instant ad-hoc squad before running.";
+    : "Installed workflows: none yet — describe the workflow you want in chat (or run `/solomon create <description>`) to install your first one, or run `/solomon <goal>` / `@solomon <goal>` to propose an ad-hoc squad for confirmation before running.";
 
   return [
     "Show a concise cheat sheet of `/solomon` / `@solomon` commands (call `list_teams` if helpful):",
-    "- `/solomon <goal>` or `@solomon <goal>` — open your workflow (or ad-hoc squad) in `ready` preview state to review/edit before clicking `Run` (`auto_start: false`)",
-    "- `/solomon now <goal>` — skip preview and run immediately until the final result (`auto_start: true`)",
+    "- `/solomon <goal>` or `@solomon <goal>` — prepare your workflow (or ad-hoc squad) for confirmation and optional additions before clicking `Run`",
     "- `/solomon create <description>` — design and install a custom workflow via chat (`save_team`)",
-    "- `/solomon debate <topic>` — prepare a multi-perspective Debate Council (`debate` mode)",
-    "- `/solomon loop <task>` — prepare a scored Critic–Refiner loop (`critic_loop` mode)",
-    "- `/solomon explore <goal>` — prepare Explore-Prune divergence, pairwise judge & crossover (`explore_prune` mode)",
-    "- `/solomon router <goal>` — prepare a dynamic specialist router (`auto_router` mode)",
-    "- `/solomon graph <goal>` — prepare parallel DAG branches converging to a synthesis (`graph` mode)",
-    "- `/solomon @<workflow_id> <goal>` — prepare a specific installed workflow for review & run",
+    "- `/solomon debate <topic>` — prepare a multi-perspective Debate Council (`debate` mode) for confirmation",
+    "- `/solomon loop <task>` — prepare a scored Critic–Refiner loop (`critic_loop` mode) for confirmation",
+    "- `/solomon explore <goal>` — prepare Explore-Prune divergence, pairwise judge & crossover (`explore_prune` mode) for confirmation",
+    "- `/solomon router <goal>` — prepare a dynamic specialist router (`auto_router` mode) for confirmation",
+    "- `/solomon graph <goal>` — prepare parallel DAG branches converging to a synthesis (`graph` mode) for confirmation",
+    "- `/solomon @<workflow_id> <goal>` — prepare a specific installed workflow for confirmation & run",
     "- `/solomon studio [workflow_id]` — open the Visual Workflow Canvas customizer",
     "- `/solomon teams` / `/solomon view` / `/solomon stop` / `/solomon memory [topic]` / `/solomon forget [topic]`",
     teamLine,

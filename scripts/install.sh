@@ -49,7 +49,17 @@ fi
 
 if [ -d "$INSTALL_DIR/.git" ]; then
   echo "Updating Solomon in $INSTALL_DIR..."
-  git -C "$INSTALL_DIR" pull --ff-only
+  if ! git -C "$INSTALL_DIR" pull --ff-only; then
+    if [ -z "$(git -C "$INSTALL_DIR" status --porcelain)" ]; then
+      UPSTREAM="$(git -C "$INSTALL_DIR" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || echo 'origin/main')"
+      echo "Realigning clean checkout in $INSTALL_DIR to $UPSTREAM..."
+      git -C "$INSTALL_DIR" fetch --quiet
+      git -C "$INSTALL_DIR" reset --hard "$UPSTREAM"
+    else
+      echo "Error: $INSTALL_DIR has local changes and diverged from origin. Commit/stash or remove $INSTALL_DIR and re-run." >&2
+      exit 1
+    fi
+  fi
 else
   echo "Cloning Solomon into $INSTALL_DIR..."
   rm -rf "$INSTALL_DIR"

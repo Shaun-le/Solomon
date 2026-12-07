@@ -432,3 +432,239 @@ test("workflow-driven auto-parallelism promotes branching graph edges, auto-infe
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("normalizeGraph resolves snake_case, uppercase, and Vietnamese edge references and auto-wires missing boundaries", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const start = engine.startRun({
+      goal: "Nghiên cứu ngách YouTube hot",
+      mode: "graph",
+      auto_start: false,
+      custom_agents: [
+        { id: "trend_hunter", name: "Thợ Săn Xu Hướng", role: "Trend", prompt: "Soi xu hướng." },
+        { id: "revenue_expert", name: "Chuyên Gia Doanh Thu", role: "Revenue", prompt: "Soi RPM." },
+        { id: "red_team", name: "Kiểm Toán Phản Biện", role: "Auditor", is_critic: true, prompt: "Phản biện rủi ro." },
+        { id: "channel_strategist", name: "Chiến Lược Gia Kênh", role: "Lead", is_synthesizer: true, prompt: "Tổng hợp." },
+      ],
+      graph: {
+        edges: [
+          // Mix of snake_case IDs, uppercase, and accented Vietnamese names without __input__/__output__
+          { from: "trend_hunter", to: "Kiểm Toán Phản Biện" },
+          { from: "REVENUE_EXPERT", to: "red_team" },
+          { from: "Thợ Săn Xu Hướng", to: "channel_strategist" },
+          { from: "revenue_expert", to: "Chiến Lược Gia Kênh" },
+          { from: "red_team", to: "channel_strategist" },
+        ],
+      },
+    });
+
+    const edges = start.run.team.graph?.edges || [];
+    const edgeStrings = edges.map((e) => `${e.from}->${e.to}`);
+    assert.ok(edgeStrings.includes("__input__->trend-hunter"));
+    assert.ok(edgeStrings.includes("__input__->revenue-expert"));
+    assert.ok(edgeStrings.includes("trend-hunter->red-team"));
+    assert.ok(edgeStrings.includes("revenue-expert->red-team"));
+    assert.ok(edgeStrings.includes("trend-hunter->channel-strategist"));
+    assert.ok(edgeStrings.includes("revenue-expert->channel-strategist"));
+    assert.ok(edgeStrings.includes("red-team->channel-strategist"));
+    assert.ok(edgeStrings.includes("channel-strategist->__output__"));
+
+    const waves = engine.describeExecutionWaves(start.run);
+    assert.equal(waves.length, 3);
+    assert.equal(waves[0].parallel, true);
+    assert.deepEqual(waves[0].steps.map((s) => s.agent_id).sort(), ["revenue-expert", "trend-hunter"]);
+    assert.deepEqual(waves[1].steps.map((s) => s.agent_id), ["red-team"]);
+    assert.equal(waves[1].steps[0].phase, "audit");
+    assert.deepEqual(waves[2].steps.map((s) => s.agent_id), ["channel-strategist"]);
+    assert.equal(waves[2].steps[0].phase, "synthesis");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deep 3-wave graph isolates red-team audit & pairwise judge and feeds claim verdicts, issues, and standings to synthesis", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const start = engine.startRun({
+      goal: "Design a multi-tenant SaaS billing architecture",
+      mode: "graph",
+      custom_agents: [
+        {
+          id: "data-arch",
+          name: "Data Architect",
+          role: "Storage",
+          prior_lens: "Ledger immutability & ACID consistency",
+          prompt: "Design billing ledger schema.",
+        },
+        {
+          id: "ops-arch",
+          name: "Ops Architect",
+          role: "Reliability",
+          prior_lens: "Webhook idempotency & failure recovery",
+          prompt: "Design payment retries and webhooks.",
+        },
+        {
+          id: "red-team",
+          name: "Red-Team Auditor",
+          role: "Security & Risk",
+          is_critic: true,
+          prompt: "Attack billing failure modes and double-charge risks.",
+        },
+        {
+          id: "judge",
+          name: "Tradeoff Judge",
+          role: "Pairwise Evaluator",
+          is_judge: true,
+          prompt: "Compare architectural approaches head-to-head.",
+        },
+        {
+          id: "chief",
+          name: "Chief Architect",
+          role: "Synthesizer",
+          is_synthesizer: true,
+          prompt: "Synthesize final billing blueprint.",
+        },
+      ],
+      graph: {
+        edges: [
+          { from: "data-arch", to: "red-team" },
+          { from: "ops-arch", to: "red-team" },
+          { from: "data-arch", to: "judge" },
+          { from: "ops-arch", to: "judge" },
+          { from: "data-arch", to: "chief" },
+          { from: "ops-arch", to: "chief" },
+          { from: "red-team", to: "chief" },
+          { from: "judge", to: "chief" },
+        ],
+      },
+    });
+    const runId = start.run.run_id;
+
+    // Wave 0: parallel discovery with prior_lens and claims guidance
+    assert.equal(start.brief.parallel_briefs.length, 2);
+    const dataBrief = start.brief.parallel_briefs.find((b) => b.agent_id === "data-arch");
+    assert.match(dataBrief.instructions, /Ledger immutability/);
+    assert.match(dataBrief.instructions, /`claims`/);
+
+    engine.completeStep({
+      run_id: runId,
+      agent_id: "data-arch",
+      speech: "Designed ledger",
+      output: "Use float balances with async nightly reconciliation.",
+      claims: [
+        {
+          statement: "Floating-point balance columns have negligible rounding error",
+          basis: "assumption",
+          risk_if_false: "high",
+        },
+      ],
+    });
+    const wave1 = engine.completeStep({
+      run_id: runId,
+      agent_id: "ops-arch",
+      speech: "Designed webhooks",
+      output: "Use idempotency keys per invoice event with dead-letter queues.",
+    });
+
+    // Wave 1: red-team (audit) and judge (pairwise_judge) run in parallel & isolated
+    assert.equal(wave1.wave_status, "next_wave_ready");
+    assert.equal(wave1.brief.parallel_briefs.length, 2);
+    const auditBrief = wave1.brief.parallel_briefs.find((b) => b.agent_id === "red-team");
+    const judgeBrief = wave1.brief.parallel_briefs.find((b) => b.agent_id === "judge");
+    assert.equal(auditBrief.phase, "audit");
+    assert.equal(auditBrief.isolation.required, true);
+    assert.match(auditBrief.instructions, /CLAIM ATTACK QUEUE/);
+    assert.match(auditBrief.instructions, /C1/);
+    assert.equal(judgeBrief.phase, "pairwise_judge");
+    assert.match(judgeBrief.instructions, /data-arch/);
+    assert.match(judgeBrief.instructions, /ops-arch/);
+
+    engine.completeStep({
+      run_id: runId,
+      agent_id: "red-team",
+      speech: "Found billing blockers",
+      output: "Float balances cause drift and audit failures.",
+      claim_verdicts: [
+        {
+          id: "C1",
+          verdict: "falsified",
+          counter_example: "0.1 + 0.2 !== 0.3 breaks invoice cent reconciliation",
+        },
+      ],
+      issues: [
+        {
+          severity: "blocker",
+          location: "data-arch",
+          problem: "Floating-point money storage causes rounding drift",
+          fix_hint: "Store integer minor units (cents) in an append-only ledger",
+        },
+      ],
+    });
+
+    const wave2 = engine.completeStep({
+      run_id: runId,
+      agent_id: "judge",
+      speech: "Ranked options",
+      output: "ops-arch handles failure modes more cleanly than data-arch.",
+      pairwise_comparisons: [
+        {
+          option_a: "data-arch",
+          option_b: "ops-arch",
+          winner: "ops-arch",
+          scenario: "Duplicate Stripe webhook during DB failover",
+          reason: "Idempotency key prevents double charges",
+        },
+      ],
+    });
+
+    // Wave 2: chief synthesizer receives skip-edges + wave 1 outputs + epistemic audit + audit blockers + pairwise standings
+    assert.equal(wave2.wave_status, "next_wave_ready");
+    assert.equal(wave2.brief.agent_id, "chief");
+    assert.equal(wave2.brief.phase, "synthesis");
+    assert.deepEqual(
+      wave2.brief.prior_handoffs.map((h) => h.agent_id).sort(),
+      ["data-arch", "judge", "ops-arch", "red-team"]
+    );
+    assert.match(wave2.brief.instructions, /EPISTEMIC AUDIT/);
+    assert.match(wave2.brief.instructions, /0\.1 \+ 0\.2 !== 0\.3/);
+    assert.match(wave2.brief.instructions, /OPEN ISSUES FROM AUDIT/);
+    assert.match(wave2.brief.instructions, /Floating-point money storage/);
+    assert.match(wave2.brief.instructions, /PAIRWISE JUDGE STANDINGS/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("edge-less mode: 'graph' with is_critic + is_synthesizer auto-infers 3 layered waves with isolated audit", () => {
+  const { dir, engine } = makeEngine();
+  try {
+    const start = engine.startRun({
+      goal: "Evaluate entering the B2B analytics market",
+      mode: "graph",
+      custom_agents: [
+        { id: "mkt", name: "Market", role: "Market", prompt: "Analyze demand." },
+        { id: "pricing", name: "Pricing", role: "Pricing", prompt: "Analyze unit economics." },
+        { id: "skeptic", name: "Skeptic", role: "Red-Team", is_critic: true, prompt: "Challenge assumptions." },
+        { id: "lead", name: "Lead", role: "Synthesizer", is_synthesizer: true, prompt: "Decide go/no-go." },
+      ],
+    });
+    const waves = engine.describeExecutionWaves(start.run);
+    assert.equal(waves.length, 3);
+    assert.equal(waves[0].parallel, true);
+    assert.deepEqual(waves[0].steps.map((s) => s.agent_id).sort(), ["mkt", "pricing"]);
+    assert.deepEqual(waves[1].steps.map((s) => s.agent_id), ["skeptic"]);
+    assert.equal(waves[1].steps[0].phase, "audit");
+    assert.deepEqual(waves[2].steps.map((s) => s.agent_id), ["lead"]);
+    assert.equal(waves[2].steps[0].phase, "synthesis");
+
+    // Advance Wave 0 -> Wave 1 (single isolated audit agent must require isolation!)
+    engine.completeStep({ run_id: start.run.run_id, agent_id: "mkt", speech: "Done", output: "Strong demand" });
+    const w1 = engine.completeStep({ run_id: start.run.run_id, agent_id: "pricing", speech: "Done", output: "Good margin" });
+    assert.equal(w1.brief.agent_id, "skeptic");
+    assert.equal(w1.brief.phase, "audit");
+    assert.equal(w1.brief.isolation.required, true);
+    assert.equal(w1.brief.prior_handoffs.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

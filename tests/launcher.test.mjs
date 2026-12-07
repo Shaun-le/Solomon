@@ -87,7 +87,7 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes ONLY ac
     const privateMarker = JSON.stringify({ version: 1, nodes: { secret: { id: "secret", label: "MySecret" } }, edges: [] });
     fs.writeFileSync(privateGraphPath, privateMarker, "utf8");
 
-    // Author pushes a new version & updated skill to GitHub
+    // Author pushes a new version, updated skill, AND updated Antigravity rules to GitHub
     const protoFile = path.join(authorRepo, "src", "protocol.mjs");
     fs.writeFileSync(
       protoFile,
@@ -96,6 +96,15 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes ONLY ac
     );
     const skillFile = path.join(authorRepo, "skills", "solomon", "SKILL.md");
     fs.writeFileSync(skillFile, fs.readFileSync(skillFile, "utf8") + "\n<!-- synced-v2.9.9 -->\n", "utf8");
+    const agyInstallerFile = path.join(authorRepo, "scripts", "install-antigravity.mjs");
+    fs.writeFileSync(
+      agyInstallerFile,
+      fs.readFileSync(agyInstallerFile, "utf8").replace(
+        "# Solomon Multi-Agent Stage",
+        "# Solomon Multi-Agent Stage (synced-rules-v2.9.9)"
+      ),
+      "utf8"
+    );
     git(authorRepo, ["add", "."]);
     git(authorRepo, ["commit", "-m", "release 2.9.9-synced"]);
     git(authorRepo, ["push", "origin", "main"]);
@@ -142,7 +151,7 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes ONLY ac
     assert.equal(responses[0].result.serverInfo.name, "solomon");
     assert.equal(responses[0].result.serverInfo.version, "2.9.9-synced");
 
-    // Verify ONLY Antigravity's skill & rules were refreshed; Claude & Codex skills remain completely untouched!
+    // Verify ONLY Antigravity's skill & FRESH post-pull rules were refreshed; Claude & Codex remain untouched!
     const syncedAgySkill = fs.readFileSync(
       path.join(fakeAgyDir, "skills", "solomon", "SKILL.md"),
       "utf8"
@@ -152,6 +161,7 @@ test("launcher auto-pulls new remote commits, rebuilds server, refreshes ONLY ac
       path.join(fakeAgyDir, "rules", "AGENTS.md"),
       "utf8"
     );
+    assert.match(syncedAgyRules, /synced-rules-v2\.9\.9/);
     assert.match(syncedAgyRules, /NEVER call `save_team` automatically/);
     assert.equal(fs.readFileSync(fakeClaudeSkill, "utf8"), "claude-pinned-v1\n");
     assert.equal(fs.readFileSync(fakeCodexSkill, "utf8"), "codex-pinned-v1\n");
@@ -189,6 +199,109 @@ test("autoSyncRepo skips git pull on dirty working trees and when SOLOMON_AUTO_U
     assert.equal(dirty.skippedReason, "dirty_worktree");
     assert.ok(fs.existsSync(path.join(tmp, "UNCOMMITTED.txt")));
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("autoSyncRepo realigns clean managed .solomon-plugin after upstream force-push, self-heals stale rules, and protects non-managed dev repos", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-diverge-"));
+  const bareRemote = path.join(tmp, "remote.git");
+  const authorRepo = path.join(tmp, "author");
+  const managedInstall = path.join(tmp, ".solomon-plugin");
+  const devCheckout = path.join(tmp, "dev-solomon");
+  const fakeAgyDir = path.join(tmp, "agy-plugin");
+  const prevAgyDir = process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR;
+
+  try {
+    fs.mkdirSync(bareRemote, { recursive: true });
+    git(bareRemote, ["init", "--bare", "-b", "main"]);
+
+    copyMinimalRepo(authorRepo);
+    git(authorRepo, ["init", "-b", "main"]);
+    git(authorRepo, ["add", "."]);
+    git(authorRepo, ["commit", "-m", "old history v1"]);
+    git(authorRepo, ["remote", "add", "origin", bareRemote]);
+    git(authorRepo, ["push", "-u", "origin", "main"]);
+
+    git(tmp, ["clone", "--single-branch", bareRemote, managedInstall]);
+    git(tmp, ["clone", "--single-branch", bareRemote, devCheckout]);
+
+    // Seed Antigravity plugin dir with stale rules & skill
+    fs.mkdirSync(path.join(fakeAgyDir, "rules"), { recursive: true });
+    fs.mkdirSync(path.join(fakeAgyDir, "skills", "solomon"), { recursive: true });
+    fs.writeFileSync(path.join(fakeAgyDir, "plugin.json"), '{"name":"solomon"}\n', "utf8");
+    fs.writeFileSync(path.join(fakeAgyDir, "rules", "AGENTS.md"), "STALE OLD AUTO_START TRUE\n", "utf8");
+    fs.writeFileSync(path.join(fakeAgyDir, "skills", "solomon", "SKILL.md"), "STALE SKILL\n", "utf8");
+
+    // Simulate upstream force-push with an unrelated rewritten history (like a repo reset/squash)
+    const rewrittenAuthor = path.join(tmp, "author-rewritten");
+    copyMinimalRepo(rewrittenAuthor);
+    const agyInstaller = path.join(rewrittenAuthor, "scripts", "install-antigravity.mjs");
+    fs.writeFileSync(
+      agyInstaller,
+      fs.readFileSync(agyInstaller, "utf8").replace(
+        "# Solomon Multi-Agent Stage",
+        "# Solomon Multi-Agent Stage (rewritten-preview-first)"
+      ),
+      "utf8"
+    );
+    git(rewrittenAuthor, ["init", "-b", "main"]);
+    git(rewrittenAuthor, ["add", "."]);
+    git(rewrittenAuthor, ["commit", "-m", "rewritten clean history"]);
+    git(rewrittenAuthor, ["remote", "add", "origin", bareRemote]);
+    git(rewrittenAuthor, ["push", "--force", "origin", "main"]);
+
+    process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR = fakeAgyDir;
+
+    // 1. Non-managed dev checkout must NEVER hard-reset on diverged history
+    const devRes = autoSyncRepo({
+      repoRoot: devCheckout,
+      autoUpdate: true,
+      host: "antigravity",
+      syncSkills: false,
+      timeoutMs: 5000,
+    });
+    assert.equal(devRes.updated, false);
+    assert.equal(devRes.reset, false);
+    assert.equal(devRes.skippedReason, "diverged");
+
+    // 2. Managed ~/.solomon-plugin clean install auto-recovers via reset, rebuilds server, and refreshes fresh rules
+    const managedRes = autoSyncRepo({
+      repoRoot: managedInstall,
+      autoUpdate: true,
+      host: "antigravity",
+      timeoutMs: 5000,
+    });
+    assert.equal(managedRes.updated, true);
+    assert.equal(managedRes.reset, true);
+    assert.equal(managedRes.rebuilt, true);
+    assert.match(
+      fs.readFileSync(path.join(fakeAgyDir, "rules", "AGENTS.md"), "utf8"),
+      /rewritten-preview-first/
+    );
+    assert.match(
+      fs.readFileSync(path.join(fakeAgyDir, "skills", "solomon", "SKILL.md"), "utf8"),
+      /Mandatory workflow confirmation before running/
+    );
+
+    // 3. Self-healing when already up-to-date (before === after): stale rules & server still recover
+    fs.writeFileSync(path.join(fakeAgyDir, "rules", "AGENTS.md"), "CORRUPTED STALE RULES\n", "utf8");
+    fs.writeFileSync(path.join(managedInstall, "server", "protocol.mjs"), "// stale\n", "utf8");
+    const healRes = autoSyncRepo({
+      repoRoot: managedInstall,
+      autoUpdate: true,
+      host: "antigravity",
+      timeoutMs: 5000,
+    });
+    assert.equal(healRes.updated, false);
+    assert.equal(healRes.rebuilt, true);
+    assert.match(
+      fs.readFileSync(path.join(fakeAgyDir, "rules", "AGENTS.md"), "utf8"),
+      /rewritten-preview-first/
+    );
+  } finally {
+    if (prevAgyDir === undefined) delete process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR;
+    else process.env.SOLOMON_ANTIGRAVITY_PLUGIN_DIR = prevAgyDir;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

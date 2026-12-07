@@ -20,10 +20,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ANTIGRAVITY_RULES_MD } from "./install-antigravity.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
+
+const SERVER_SRC_MAP = [
+  ["src/index.mjs", "server/index.mjs"],
+  ["src/protocol.mjs", "server/protocol.mjs"],
+  ["src/engine.mjs", "server/engine.mjs"],
+  ["src/quality.mjs", "server/quality.mjs"],
+  ["src/verifier.mjs", "server/verifier.mjs"],
+  ["src/store.mjs", "server/store.mjs"],
+  ["src/memory.mjs", "server/memory.mjs"],
+  ["src/slash.mjs", "server/slash.mjs"],
+  ["src/types.mjs", "server/types.mjs"],
+  ["src/web.mjs", "server/web.mjs"],
+  ["src/ui/stage.html", "server/stage.html"],
+];
 
 function log(msg) {
   process.stderr.write(`[solomon] ${msg}\n`);
@@ -34,8 +47,8 @@ function isDisabled(val) {
   return ["false", "0", "off", "no"].includes(String(val).trim().toLowerCase());
 }
 
-function runQuiet(cmd, args, { cwd = root, timeout = 2500 } = {}) {
-  return execFileSync(cmd, args, {
+function runQuiet(cmd, args, { cwd = root, timeout = 4000, trim = true } = {}) {
+  const out = execFileSync(cmd, args, {
     cwd,
     timeout,
     stdio: ["ignore", "pipe", "pipe"],
@@ -45,7 +58,8 @@ function runQuiet(cmd, args, { cwd = root, timeout = 2500 } = {}) {
       GIT_TERMINAL_PROMPT: "0",
       GCM_INTERACTIVE: "never",
     },
-  }).trim();
+  });
+  return trim ? out.trim() : out;
 }
 
 function writeIfChanged(targetPath, content, label) {
@@ -60,6 +74,58 @@ function writeIfChanged(targetPath, content, label) {
   } catch (err) {
     log(`${label} sync skipped: ${err?.message || err}`);
   }
+}
+
+function isManagedInstallRepo(repoRoot) {
+  const base = path.basename(path.resolve(repoRoot)).toLowerCase();
+  if (base === ".solomon-plugin") return true;
+  if (process.env.SOLOMON_INSTALL_DIR && sameRealPath(repoRoot, process.env.SOLOMON_INSTALL_DIR)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Load ANTIGRAVITY_RULES_MD dynamically from disk AFTER git sync so newly
+ * pulled rules take effect on the very same startup (avoiding stale top-level ESM cache).
+ */
+function loadFreshAntigravityRules(repoRoot) {
+  const installerPath = path.join(repoRoot, "scripts", "install-antigravity.mjs");
+  if (!fs.existsSync(installerPath)) return null;
+  try {
+    const moduleUrl = pathToFileURL(installerPath).href;
+    const out = runQuiet(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        "const m = await import(process.argv[1]); if (typeof m.ANTIGRAVITY_RULES_MD === 'string') process.stdout.write(m.ANTIGRAVITY_RULES_MD);",
+        moduleUrl,
+      ],
+      { cwd: repoRoot, timeout: 4000, trim: false }
+    );
+    return out || null;
+  } catch (err) {
+    log(`failed to load fresh Antigravity rules: ${err?.message || err}`);
+    return null;
+  }
+}
+
+function needsServerRebuild(repoRoot) {
+  for (const [srcRel, dstRel] of SERVER_SRC_MAP) {
+    const srcPath = path.join(repoRoot, srcRel);
+    const dstPath = path.join(repoRoot, dstRel);
+    if (!fs.existsSync(srcPath)) continue;
+    if (!fs.existsSync(dstPath)) return true;
+    try {
+      const srcBuf = fs.readFileSync(srcPath);
+      const dstBuf = fs.readFileSync(dstPath);
+      if (!srcBuf.equals(dstBuf)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 function syncSkillFile(repoRoot = root, { host = process.env.SOLOMON_HOST } = {}) {
@@ -107,11 +173,14 @@ function syncSkillFile(repoRoot = root, { host = process.env.SOLOMON_HOST } = {}
         srcContent,
         "Antigravity /solomon skill"
       );
-      writeIfChanged(
-        path.join(agyPluginDir, "rules", "AGENTS.md"),
-        ANTIGRAVITY_RULES_MD,
-        "Antigravity rules"
-      );
+      const freshRules = loadFreshAntigravityRules(repoRoot);
+      if (freshRules) {
+        writeIfChanged(
+          path.join(agyPluginDir, "rules", "AGENTS.md"),
+          freshRules,
+          "Antigravity rules"
+        );
+      }
       const iconSrc = path.join(repoRoot, "icon.png");
       if (fs.existsSync(iconSrc)) {
         writeIfChanged(
@@ -139,20 +208,22 @@ function syncSkillFile(repoRoot = root, { host = process.env.SOLOMON_HOST } = {}
 
 export function autoSyncRepo({
   repoRoot = root,
-  timeoutMs = Number.parseInt(process.env.SOLOMON_UPDATE_TIMEOUT_MS || "2500", 10) || 2500,
+  timeoutMs = Number.parseInt(process.env.SOLOMON_UPDATE_TIMEOUT_MS || "4000", 10) || 4000,
   autoUpdate = !isDisabled(process.env.SOLOMON_AUTO_UPDATE),
   host = process.env.SOLOMON_HOST,
+  resetOnDiverged = isManagedInstallRepo(repoRoot),
+  syncSkills = !isDisabled(process.env.SOLOMON_SYNC_SKILL),
 } = {}) {
   const result = {
     checked: false,
     updated: false,
+    reset: false,
     rebuilt: false,
     skippedReason: null,
     before: null,
     after: null,
   };
 
-  const serverEntry = path.join(repoRoot, "server", "index.mjs");
   const buildScript = path.join(repoRoot, "scripts", "build.mjs");
   const hasGit = fs.existsSync(path.join(repoRoot, ".git"));
 
@@ -165,7 +236,45 @@ export function autoSyncRepo({
       } else {
         const before = runQuiet("git", ["rev-parse", "HEAD"], { cwd: repoRoot, timeout: 1500 });
         result.before = before;
-        runQuiet("git", ["pull", "--ff-only", "--quiet"], { cwd: repoRoot, timeout: timeoutMs });
+
+        let upstream = null;
+        try {
+          upstream = runQuiet(
+            "git",
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            { cwd: repoRoot, timeout: 1500 }
+          );
+        } catch {
+          upstream = null;
+        }
+
+        if (upstream) {
+          runQuiet("git", ["fetch", "--quiet"], { cwd: repoRoot, timeout: timeoutMs });
+          const target = runQuiet("git", ["rev-parse", upstream], { cwd: repoRoot, timeout: 1500 });
+          if (target && target !== before) {
+            try {
+              runQuiet("git", ["merge", "--ff-only", "--quiet", upstream], {
+                cwd: repoRoot,
+                timeout: 3000,
+              });
+            } catch {
+              if (resetOnDiverged) {
+                runQuiet("git", ["reset", "--hard", "--quiet", upstream], {
+                  cwd: repoRoot,
+                  timeout: 3000,
+                });
+                result.reset = true;
+                log(`realigned diverged install to ${upstream} (${target.slice(0, 7)})`);
+              } else {
+                result.skippedReason = "diverged";
+                log(`auto-update skipped (local branch diverged from ${upstream})`);
+              }
+            }
+          }
+        } else {
+          runQuiet("git", ["pull", "--ff-only", "--quiet"], { cwd: repoRoot, timeout: timeoutMs });
+        }
+
         const after = runQuiet("git", ["rev-parse", "HEAD"], { cwd: repoRoot, timeout: 1500 });
         result.after = after;
         if (before && after && before !== after) {
@@ -183,7 +292,7 @@ export function autoSyncRepo({
     result.skippedReason = "not_git_repo";
   }
 
-  if ((result.updated || !fs.existsSync(serverEntry)) && fs.existsSync(buildScript)) {
+  if ((result.updated || needsServerRebuild(repoRoot)) && fs.existsSync(buildScript)) {
     try {
       runQuiet(process.execPath, [buildScript], { cwd: repoRoot, timeout: 10000 });
       result.rebuilt = true;
@@ -192,7 +301,15 @@ export function autoSyncRepo({
     }
   }
 
-  if (result.updated) {
+  const canSelfHealSkills =
+    syncSkills &&
+    (result.updated ||
+      (autoUpdate &&
+        result.skippedReason !== "dirty_worktree" &&
+        result.skippedReason !== "disabled" &&
+        result.skippedReason !== "not_git_repo"));
+
+  if (canSelfHealSkills) {
     syncSkillFile(repoRoot, { host });
   }
 

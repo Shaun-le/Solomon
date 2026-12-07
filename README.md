@@ -126,7 +126,7 @@ Type `/solomon` (or `@solomon`, or `$solomon` in Codex) followed by what you wan
 /solomon Audit our onboarding flow and propose 3 high-impact improvements
 ```
 
-By default, Solomon opens a **preview** of the workflow and squad so you can review each role, make quick edits in Canvas, or click **Run**. To skip the preview and start immediately, use `/solomon now <goal>`.
+Solomon always opens a **workflow confirmation stage** first so you can review each role and wave, ask in chat or open Canvas to add or tweak anything, and click **Run** once it looks right.
 
 <p align="center">
   <img src="docs/images/stage-ready.png" alt="Solomon Stage Preview Before Running" width="100%" />
@@ -157,8 +157,7 @@ You can also ask naturally — for example: *"Create a debate workflow with a La
 
 | Command | Action |
 | --- | --- |
-| `/solomon <goal>` | Preview the workflow and team, then click **Run** |
-| `/solomon now <goal>` | Skip preview and run right away |
+| `/solomon <goal>` | Review and confirm the workflow (or add changes), then click **Run** |
 | `/solomon create <description>` | Design and save a custom workflow from chat |
 | `/solomon @<workflow> <goal>` | Run a specific saved workflow |
 | `/solomon studio [workflow]` | Open the Visual Workflow Canvas |

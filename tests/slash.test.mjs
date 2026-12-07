@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildSlashPromptMessage, parseSolomonCommand } from "../src/slash.mjs";
 
-test("parseSolomonCommand routes /solomon, @solomon, $solomon with preview-first default (auto_start: false) and /solomon now for immediate run", () => {
+test("parseSolomonCommand always requires workflow confirmation (auto_start: false) across all /solomon, @solomon, $solomon forms", () => {
   assert.deepEqual(parseSolomonCommand(""), { action: "help" });
   assert.deepEqual(parseSolomonCommand("/solomon"), { action: "help" });
   assert.deepEqual(parseSolomonCommand("@solomon"), { action: "help" });
@@ -70,17 +70,17 @@ test("parseSolomonCommand routes /solomon, @solomon, $solomon with preview-first
     auto_start: false,
   });
 
-  // Explicit immediate execution alias via `now` / `run`
+  // Legacy `now` / `run` prefixes still require workflow confirmation (`auto_start: false`)
   assert.deepEqual(parseSolomonCommand("/solomon now Thiết kế API auth"), {
     action: "summon",
     goal: "Thiết kế API auth",
-    auto_start: true,
+    auto_start: false,
   });
   assert.deepEqual(parseSolomonCommand("@solomon run debate Node vs Go"), {
     action: "summon",
     mode: "debate",
     goal: "Node vs Go",
-    auto_start: true,
+    auto_start: false,
   });
 
   // Explicit preview-before-run opt-in via `plan`
@@ -144,39 +144,43 @@ test("parseSolomonCommand routes /solomon, @solomon, $solomon with preview-first
   assert.deepEqual(parseSolomonCommand("$solomon studio"), { action: "studio" });
 });
 
-test("buildSlashPromptMessage generates preview-first MCP instructions by default and immediate run for /solomon now", () => {
+test("buildSlashPromptMessage always requires workflow confirmation before running and never emits auto_start=true", () => {
   const createMsg = buildSlashPromptMessage("/solomon create 3-agent PR review workflow");
   assert.match(createMsg, /save_team/);
   assert.match(createMsg, /3-agent PR review workflow/);
 
   const adHocGoal = buildSlashPromptMessage("@solomon Design a rate limiter", []);
   assert.match(adHocGoal, /custom_agents/);
-  assert.match(adHocGoal, /auto_start=false/);
-  assert.match(adHocGoal, /do NOT run `step_complete` yet/i);
+  assert.match(adHocGoal, /MANDATORY confirmation before running/i);
+  assert.match(adHocGoal, /do NOT call `start_stage_run` or `step_complete` yet/i);
+  assert.match(adHocGoal, /update_run_team/);
   assert.match(adHocGoal, /NEVER call `save_team` automatically/);
   assert.match(adHocGoal, /user_confirmed: true/);
+  assert.doesNotMatch(adHocGoal, /auto_start=true/);
 
-  const immediateGoal = buildSlashPromptMessage("/solomon now Design a rate limiter", []);
-  assert.match(immediateGoal, /auto_start=true/);
-  assert.match(immediateGoal, /immediately execute active waves/i);
+  // Even legacy `/solomon now` enforces workflow confirmation first (no auto-start bypass)
+  const legacyNowGoal = buildSlashPromptMessage("/solomon now Design a rate limiter", []);
+  assert.doesNotMatch(legacyNowGoal, /auto_start=true/);
+  assert.match(legacyNowGoal, /MANDATORY confirmation before running/i);
+  assert.match(legacyNowGoal, /do NOT call `start_stage_run` or `step_complete` yet/i);
 
   const withInstalled = buildSlashPromptMessage("/solomon Design a rate limiter", [
     { id: "eng-squad", name: "Engineering Squad", mode: "pipeline" },
   ]);
   assert.match(withInstalled, /summon_stage/);
-  assert.match(withInstalled, /auto_start=false/);
+  assert.match(withInstalled, /MANDATORY confirmation before running/i);
   assert.doesNotMatch(withInstalled, /No workflows are installed yet/);
 
   const debateMsg = buildSlashPromptMessage("/solomon debate Có nên tách monolith?", []);
   assert.match(debateMsg, /summon_stage/);
   assert.match(debateMsg, /mode="debate"/);
   assert.match(debateMsg, /custom_agents/);
-  assert.match(debateMsg, /auto_start=false/);
+  assert.match(debateMsg, /MANDATORY confirmation before running/i);
   assert.match(debateMsg, /Có nên tách monolith\?/);
 
   const planMsg = buildSlashPromptMessage("/solomon plan Tạo spec tính năng", []);
-  assert.match(planMsg, /auto_start=false/);
-  assert.match(planMsg, /do NOT run `step_complete` yet/i);
+  assert.match(planMsg, /MANDATORY confirmation before running/i);
+  assert.match(planMsg, /do NOT call `start_stage_run` or `step_complete` yet/i);
 
   const studioMsg = buildSlashPromptMessage("/solomon studio");
   assert.match(studioMsg, /open_studio/);
@@ -185,5 +189,6 @@ test("buildSlashPromptMessage generates preview-first MCP instructions by defaul
   assert.match(helpMsg, /\/solomon create/);
   assert.match(helpMsg, /@solomon/);
   assert.match(helpMsg, /\/solomon debate/);
+  assert.doesNotMatch(helpMsg, /\/solomon now/);
   assert.match(helpMsg, /none yet/i);
 });

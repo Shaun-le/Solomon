@@ -73,7 +73,7 @@ function buildConductorInstructionBlock(strategy) {
     return [
       "PARALLEL SUBAGENT CONDUCTOR (ANTIGRAVITY — TRUE CONCURRENCY & CONTEXT ISOLATION):",
       "- On Google Antigravity, YOU act as the **Conductor** — do NOT self-roleplay parallel branches or adversarial critique/judge turns in the main chat thread.",
-      "- Whenever a wave has `parallel_briefs` (`>= 2` agents, e.g. `graph`, `debate`, `explore_prune`) OR `isolation.required === true` (`critique`, `pairwise_judge`, `rebuttal`), launch **isolated subagents concurrently in ONE turn** via `invoke_subagent`:",
+      "- Whenever a wave has `parallel_briefs` (`>= 2` agents, e.g. `graph`, `debate`, `explore_prune`) OR `isolation.required === true` (`critique`, `audit`, `pairwise_judge`, `rebuttal`), launch **isolated subagents concurrently in ONE turn** via `invoke_subagent`:",
       "  - Pass each agent's `subagent_prompt` **verbatim** as `Prompt` (NEVER add sibling outputs or extra chat history — this guarantees real Transformer-level context isolation).",
       "  - Set `Role` to `<agent_name> — <role>` and `TypeName` to `\"research\"` for read-only analysis/debate/review or `\"self\"` when file edits/commands are needed (pass `Workspace: \"share\"` if multiple coding agents edit files concurrently).",
       "  - After invoking all parallel subagents in that turn, **STOP calling tools** so Antigravity wakes you reactively as each subagent completes (never poll).",
@@ -88,7 +88,7 @@ function buildConductorInstructionBlock(strategy) {
     return [
       "PARALLEL SUBAGENT CONDUCTOR (CLAUDE CODE — TRUE CONCURRENCY & CONTEXT ISOLATION):",
       "- On Claude Code, YOU act as the **Conductor** — do NOT self-roleplay parallel branches or adversarial critique/judge turns in the main thread.",
-      "- Whenever a wave has `parallel_briefs` (`>= 2` agents) OR `isolation.required === true` (`critique`, `pairwise_judge`, `rebuttal`), invoke the `Agent` tool **concurrently in ONE turn** for every agent in the wave:",
+      "- Whenever a wave has `parallel_briefs` (`>= 2` agents) OR `isolation.required === true` (`critique`, `audit`, `pairwise_judge`, `rebuttal`), invoke the `Agent` tool **concurrently in ONE turn** for every agent in the wave:",
       "  - Pass each agent's `subagent_prompt` **verbatim** as the prompt (do NOT inject sibling outputs — this guarantees true context window isolation).",
       "  - For concurrent coding agents that modify repository files in parallel, pass `isolation: \"worktree\"`.",
       "- Parse each subagent's returned JSON (`speech`, `output`, plus any phase fields) and submit `step_complete(run_id, agent_id, ...)` for each completed `agent_id`.",
@@ -102,7 +102,7 @@ function buildConductorInstructionBlock(strategy) {
     return [
       "PARALLEL SUBAGENT CONDUCTOR (CODEX — TRUE CONCURRENCY & CONTEXT ISOLATION):",
       "- On OpenAI Codex, act as the **Conductor** whenever multi-agent subagents (`spawn_agent` / `wait`) are available in this session:",
-      "  - For any wave with `parallel_briefs` (`>= 2` agents) OR `isolation.required === true` (`critique`, `pairwise_judge`, `rebuttal`), launch all active agents **concurrently in ONE turn** via `spawn_agent`, passing each agent's `subagent_prompt` **verbatim** (zero sibling leakage).",
+      "  - For any wave with `parallel_briefs` (`>= 2` agents) OR `isolation.required === true` (`critique`, `audit`, `pairwise_judge`, `rebuttal`), launch all active agents **concurrently in ONE turn** via `spawn_agent`, passing each agent's `subagent_prompt` **verbatim** (zero sibling leakage).",
       "  - Call `wait` for the spawned agent IDs, parse each returned JSON (`speech`, `output`, and phase fields), and submit `step_complete(run_id, agent_id, ...)` for each `agent_id`.",
       "  - **ANTI-DUPLICATE-SPAWN RULE**: On `wave_status: \"waiting_siblings\"`, NEVER spawn duplicate subagents for siblings that are already running.",
       "  - **TARGETED VERIFIER RETRY**: On `wave_status: \"retry_agent\"`, retry ONLY `retry_agent_id`.",
@@ -112,7 +112,7 @@ function buildConductorInstructionBlock(strategy) {
 
   return [
     "PARALLEL SUBAGENT CONDUCTOR (AUTO-ADAPTIVE):",
-    "- If your host provides a native isolated subagent tool (Antigravity `invoke_subagent`, Claude Code `Agent`, Codex `spawn_agent`), act as the **Conductor**: dispatch all agents in `parallel_briefs` (and `isolation.required === true` turns like `critique` / `pairwise_judge` / `rebuttal`) concurrently in ONE turn by passing each item's `subagent_prompt` **verbatim**, then parse returned JSON and submit `step_complete` for each `agent_id`.",
+    "- If your host provides a native isolated subagent tool (Antigravity `invoke_subagent`, Claude Code `Agent`, Codex `spawn_agent`), act as the **Conductor**: dispatch all agents in `parallel_briefs` (and `isolation.required === true` turns like `critique` / `audit` / `pairwise_judge` / `rebuttal`) concurrently in ONE turn by passing each item's `subagent_prompt` **verbatim**, then parse returned JSON and submit `step_complete` for each `agent_id`.",
     "- On `wave_status: \"waiting_siblings\"`, NEVER duplicate-spawn already-running siblings; wait for their replies and submit `step_complete`. On `wave_status: \"retry_agent\"`, retry ONLY `retry_agent_id`.",
     "- On single-thread chat hosts without subagents (e.g. Claude Desktop), execute turns directly inline via `step_complete`.",
   ].join("\n");
@@ -139,10 +139,10 @@ function buildInstructions(store, clientInfo = null) {
   let triggerPolicy;
   if (settings.auto_mode === "always") {
     triggerPolicy =
-      "AUTO-STAGE MODE = ALWAYS: Unless the user explicitly asks for a quick direct reply without agents, call `summon_stage` first for every user question so the Solomon stage appears in the conversation.";
+      "AUTO-STAGE MODE = ALWAYS: Unless the user explicitly asks for a quick direct reply without agents, call `summon_stage` first for every user question to prepare the workflow on stage for user confirmation (never auto-running before confirmation).";
   } else if (settings.auto_mode === "smart") {
     triggerPolicy =
-      "AUTO-STAGE MODE = SMART: Proactively call `summon_stage` whenever the user's request benefits from multiple perspectives, analysis, planning, brainstorming, writing/editing, architecture/code design, review, comparison, or decision-making. Skip the stage for trivial greetings, 1-line factual lookups, or tiny clarifications.";
+      "AUTO-STAGE MODE = SMART: Proactively call `summon_stage` whenever the user's request benefits from multiple perspectives, analysis, planning, brainstorming, writing/editing, architecture/code design, review, comparison, or decision-making, preparing the workflow for user confirmation before running. Skip the stage for trivial greetings, 1-line factual lookups, or tiny clarifications.";
   } else {
     triggerPolicy =
       "AUTO-STAGE MODE = MANUAL (default): NEVER auto-trigger or summon Solomon on ordinary messages. ONLY invoke Solomon tools when the user explicitly writes `/solomon`, `@solomon`, or `$solomon` (or explicitly asks for Solomon by name).";
@@ -159,36 +159,37 @@ function buildInstructions(store, clientInfo = null) {
     "LANGUAGE MATCHING (USER QUESTION DRIVES AGENT LANGUAGE):",
     "- Always match the language of the user's question: if the user writes in Vietnamese, compose agent names/roles/prompts, preview summaries, `speech` labels, `output`, and final answers in Vietnamese; if the user writes in English, do all of them in English.",
     "",
-    "PREVIEW-FIRST WORKFLOW (REVIEW & EDIT BEFORE RUNNING — DEFAULT):",
-    "- `summon_stage` defaults to `auto_start: false` (`status: 'ready'`). NEVER rush straight into `step_complete` after summoning a squad unless the user explicitly asked to run immediately (`/solomon now ...` / `/solomon run ...` or `auto_start: true`).",
-    "- Whenever `summon_stage` returns `status: 'ready'`, STOP without calling `step_complete`. On MCP App hosts with the inline Stage card (Antigravity / Claude Desktop), the Stage card already renders the full multi-agent workflow overview (name, mode, sequential/parallel execution waves, agents, roles, and tasks) and hides it automatically once **Run** is clicked — keep your chat reply concise (at most 1 brief line inviting the user to review/edit in `Customize` or click **Run**). On terminal-only CLIs without the inline Stage UI, briefly summarize the proposed agents, roles, and execution waves in chat and wait for confirmation.",
-    "- When the user clicks **Run** (on a ready, Canvas-edited, or completed stage, sending `Run` / `Chạy`) or clicks **Approve** / **Revise** on an approval gate (sending `Approve` / `Duyệt` / `Revise` / `Chỉnh sửa`), immediately call `start_stage_run(run_id?)` (omit `run_id` to target the latest active run, including any Canvas edits) and execute all active waves via parallel isolated subagents (Antigravity / Claude Code / Codex) or inline (Claude Desktop) + `step_complete` cleanly without narrating turns in chat.",
+    "MANDATORY WORKFLOW CONFIRMATION BEFORE RUNNING (NO AUTO-RUN MODE):",
+    "- `summon_stage` **ALWAYS** prepares the stage in `status: 'ready'` — there is NO auto-run or skip-preview mode. NEVER call `start_stage_run` or `step_complete` in the same turn as `summon_stage`.",
+    "- Whenever `summon_stage` (or `update_run_team`) returns `status: 'ready'`, **STOP** without running any agents and **confirm the workflow with the user first**, checking whether they want to add, remove, or adjust anything (extra agents, roles/prompts, extra context/constraints, mode/graph wiring, or Canvas edits) before clicking **Run**:",
+    "  - On MCP App hosts with the inline Stage card (Antigravity / Claude Desktop), the Stage card already renders the full workflow overview (name, mode, sequential/parallel execution waves, agents, roles, and tasks) and hides it automatically once **Run** is clicked — do NOT repeat a long squad dump in chat; write 1–2 concise sentences asking the user to confirm the workflow and let you know if they want to add or tweak anything (in chat or `Customize`) before clicking **Run**.",
+    "  - On terminal-only CLIs without the inline Stage UI, briefly summarize the proposed agents, roles, and execution waves in chat and ask the user to confirm or tell you what to add/adjust before running.",
+    "- If the user replies asking to add, remove, or modify agents, instructions, mode, or extra requirements/context before running, call `update_run_team(run_id?, team?, goal?, context?)` to update the staged workflow in-place (keeps `status: 'ready'` and updates the live Stage card automatically), then STOP again and ask if they want any further changes before clicking **Run**.",
+    "- **ONLY start execution after explicit confirmation**: When the user clicks **Run** (sending `Run` / `Chạy`), explicitly confirms in chat to proceed, or clicks **Approve** / **Revise** on an approval gate (sending `Approve` / `Duyệt` / `Revise` / `Chỉnh sửa`), call `start_stage_run(run_id?, user_confirmed: true)` (omit `run_id` to target the latest active run, including any Canvas edits) and execute all active waves via parallel isolated subagents (Antigravity / Claude Code / Codex) or inline (Claude Desktop) + `step_complete` cleanly without narrating turns in chat.",
     "",
-    "ZERO PRE-INSTALLED WORKFLOWS & WORKFLOW-DRIVEN AUTO-PARALLELISM:",
+    "ZERO PRE-INSTALLED WORKFLOWS, WORKFLOW-DRIVEN AUTO-PARALLELISM & DEEP GRAPH ARCHITECTURE:",
     "- Solomon intentionally ships with NO built-in preset workflows. Every workflow is created and owned by the user via chat or Canvas.",
     "- **Plain `/solomon <goal>` automatically follows workflow topology**: The user should ONLY need to write `/solomon <goal>` — never force them to type `/solomon graph` or manually request parallelism. When running an installed workflow, Solomon automatically runs parallel waves whenever the workflow's mode or `graph.edges` branches concurrently (`graph`, `debate`, `explore_prune`, `auto_router` independent specialists).",
-    "- **Auto-choose parallel vs sequential topology when designing workflows (`/solomon create` or ad-hoc `/solomon <goal>`)**: Do NOT blindly default to linear `pipeline`. Inspect task dependencies automatically:",
-    "  - Independent workstreams, multi-angle analysis, or multi-facet reviews (e.g. Security + Performance + Architecture) -> use `mode: 'graph'` with explicit parallel `graph.edges` converging to a Synthesizer (or `auto_router` for dynamic specialist triage).",
-    "  - Decisions, comparisons, or tradeoffs ('A vs B', 'should we...') -> use `mode: 'debate'` (parallel blind stances -> Chair synthesis).",
-    "  - Open-ended exploration / alternative designs -> use `mode: 'explore_prune'` (parallel explorers -> pairwise judge -> crossover).",
-    "  - Iterative drafting/refinement against strict quality criteria -> use `mode: 'critic_loop'`.",
-    "  - Strictly dependent steps where Step 2 cannot start until Step 1 finishes -> use `mode: 'pipeline'` (or mixed `graph` combining parallel & sequential stages).",
-    "- **Install / create via chat**: Whenever the user EXPLICITLY asks to create, install, or configure a reusable workflow/squad (e.g. 'create a code review workflow', 'set up a debate team for product decisions', '/solomon create ...'), design 2–8 specialized agents with crisp role-specific prompts in the user's language, automatically choose the right topology (`graph` with parallel `edges` when roles are independent, `debate`, `critic_loop`, `explore_prune`, `auto_router`, or `pipeline`), attach optional `rubric`, `verifiers`, `approval_after`, and SoloBots styling, then save it via `save_team(..., user_confirmed: true)` (the first saved workflow automatically becomes the default).",
-    "- **Instant ad-hoc preview when no workflow is installed (or when no saved workflow matches a requested mode)**: Do NOT stall, complain about missing presets, or call `save_team` up front. Compose 2–5 tailored `custom_agents` (matching the user's goal & language) with the right topology (`mode` + parallel `graph.edges` whenever branches are independent), call `summon_stage(goal, custom_agents: [...], mode: ..., graph?: ...)` (`auto_start: false` default so the user sees the full workflow overview and can customize or click **Run**).",
+    "- **Design DEEP multi-wave graphs — avoid shallow 1-layer fan-outs**: Whenever designing a workflow (`/solomon create` or ad-hoc `/solomon <goal>`), scale depth to problem complexity. Keep trivial tasks compact (3–4 agents), but for non-trivial research, strategy, market/business, product, engineering, or architecture goals, build a **deep 3–4 wave DAG (`mode: 'graph'`, 5–7 specialized agents)** with explicit `graph.edges` (including `__input__`, inter-wave edges, skip-edges, and `__output__` — always using consistent slugified IDs):",
+    "  - **Wave 1 — Parallel Orthogonal Discovery (2–3 agents)**: Assign strictly non-overlapping domain perspectives via `prior_lens` and concrete `output_hint` (e.g., quantitative data/unit economics vs. technical/execution constraints vs. market/competitive dynamics) so sibling branches produce deep complementary evidence instead of repetitive summaries.",
+    "  - **Wave 2 — Isolated Adversarial Red-Team / Cross-Check / Tradeoff Judge (1–2 agents)**: Add at least one `is_critic: true` Red-Team/Fact-Checker/Risk-Auditor (and optionally an `is_judge: true` Pairwise Evaluator when comparing options) wired AFTER Wave 1. Solomon automatically isolates Wave-2 critics, feeds them the Epistemic Claim Attack Queue, and logs blocker/major `issues` to catch hype, survivorship bias, contradictions, and feasibility traps.",
+    "  - **Wave 3 — Synthesis & Actionable Blueprint (`is_synthesizer: true`)**: Wire BOTH direct edges from Wave 2 AND skip-edges from Wave 1 into the Chief Synthesizer so it reconciles original evidence with red-team critiques, discards falsified claims, resolves open blockers, and delivers a decision-grade plan.",
+    "  - **Optional Wave 4 & Quality Guardrails**: For execution-heavy or high-stakes goals, add a downstream Execution/QA/Polish agent (or `approval_after: true` milestone), attach deterministic `verifiers` (`math_audit`, `code_syntax`, `constraints`, `grounding`) and optional `rubric` / `preflight: true`.",
+    "  - Use specialized modes when they fit best: `debate` (decisions/tradeoffs 'A vs B'), `explore_prune` (divergent designs -> Copeland pairwise judge -> crossover), `critic_loop` (iterative drafting against strict rubric), `auto_router` (dynamic triage), or `pipeline` ONLY when every step is strictly linear.",
+    "- **Install / create via chat**: Whenever the user EXPLICITLY asks to create, install, or configure a reusable workflow/squad (e.g. 'create a code review workflow', 'set up a debate team for product decisions', '/solomon create ...'), design a deep 3–8 agent workflow with crisp role-specific prompts, `prior_lens`, `output_hint`, explicit `graph.edges` (when `graph`), `is_critic`/`is_judge`/`is_synthesizer` flags, optional `rubric`/`verifiers`/`approval_after`, and SoloBots styling in the user's language, then save it via `save_team(..., user_confirmed: true)` (the first saved workflow automatically becomes the default).",
+    "- **Instant ad-hoc workflow when no workflow is installed (or when no saved workflow matches a requested mode)**: Do NOT stall, complain about missing presets, or call `save_team` up front. Compose a well-structured 4–7 agent deep squad (`custom_agents`, matching the user's goal & language) with explicit multi-wave `graph.edges` (Wave 1 parallel discovery -> Wave 2 isolated `is_critic`/`is_judge` red-team -> Wave 3 `is_synthesizer` with skip-edges, plus optional `verifiers`/`rubric`), and call `summon_stage(goal, custom_agents: [...], mode: ..., graph: { edges: [...] }, ...)` (always opens in `ready` state so the user can review, request additions/edits, or customize in Canvas before clicking **Run**).",
     "- **STRICT USER CONSENT BEFORE SAVING AFTER A RUN**: NEVER call `save_team` automatically during or right after a workflow run finishes (and NEVER in the same turn as `step_complete`). After presenting the final answer, properly ask the user in their language whether they want to save the workflow for future reuse (suggest a clear name, ask whether to set it as default or overwrite vs save as new if modified), STOP, and wait for their explicit confirmation in a follow-up message before calling `save_team(..., user_confirmed: true)`.",
     "",
     "EXPLICIT COMMANDS (`/solomon` / `@solomon` / `$solomon`) — ALWAYS HONOR EVEN IN MANUAL MODE:",
-    "Whenever the user invokes `/solomon`, `@solomon`, or `$solomon` (case-insensitive), immediately execute the matching Solomon tool:",
-    "- `/solomon <goal>` or `@solomon <goal>` -> `summon_stage(goal)` (`auto_start: false` default: opens the stage in `ready` preview state showing the workflow overview so the user can review/edit in Canvas before clicking **Run**).",
-    "- `/solomon now <goal>` or `/solomon run <goal>` -> `summon_stage(goal, auto_start: true)` to skip preview and start running immediately.",
-    "- `/solomon plan [@workflow_id|mode] <goal>` -> explicit alias for preview-first (`summon_stage(goal, ..., auto_start: false)`).",
+    "Whenever the user invokes `/solomon`, `@solomon`, or `$solomon` (case-insensitive), immediately execute the matching Solomon tool (all summoning commands ALWAYS pause in `ready` state for workflow confirmation before running):",
+    "- `/solomon <goal>` or `@solomon <goal>` -> `summon_stage(goal)` (always opens the stage in `ready` state showing the workflow overview so the user can confirm, supplement, or edit in Canvas before clicking **Run**).",
     "- `/solomon create <description>` (or `new` / `setup` / `install`) -> design & save a custom workflow via `save_team(..., user_confirmed: true)`.",
-    "- `/solomon debate <topic>` -> prepare in `debate` mode (`auto_start: false` preview-first; matching installed workflow or `custom_agents` with `mode: 'debate'`).",
-    "- `/solomon loop <task>` or `/solomon critic <task>` -> prepare in `critic_loop` mode (`auto_start: false`).",
-    "- `/solomon explore <goal>` -> prepare in `explore_prune` mode (Diverge -> Pairwise Judge -> Crossover; `auto_start: false`).",
-    "- `/solomon router <goal>` -> prepare in `auto_router` mode (`auto_start: false`).",
-    "- `/solomon graph <goal>` -> prepare in `graph` (parallel DAG) mode (`auto_start: false`).",
-    "- `/solomon @<workflow_id> <goal>` -> `summon_stage(goal, team_id: '<workflow_id>')` (`auto_start: false` preview-first).",
+    "- `/solomon debate <topic>` -> prepare in `debate` mode (matching installed workflow or `custom_agents` with `mode: 'debate'`) and confirm before running.",
+    "- `/solomon loop <task>` or `/solomon critic <task>` -> prepare in `critic_loop` mode and confirm before running.",
+    "- `/solomon explore <goal>` -> prepare in `explore_prune` mode (Diverge -> Pairwise Judge -> Crossover) and confirm before running.",
+    "- `/solomon router <goal>` -> prepare in `auto_router` mode and confirm before running.",
+    "- `/solomon graph <goal>` -> prepare in `graph` (parallel DAG) mode and confirm before running.",
+    "- `/solomon @<workflow_id> <goal>` -> `summon_stage(goal, team_id: '<workflow_id>')` and confirm before running.",
     "- `/solomon studio [workflow_id]` or `/solomon canvas [workflow_id]` -> `open_studio(team_id?)`.",
     "- `/solomon teams` or `/solomon workflows` -> `list_teams()`.",
     "- `/solomon view [run_id]` -> `view_stage(run_id?)`.",
@@ -201,8 +202,8 @@ function buildInstructions(store, clientInfo = null) {
     teamLines,
     "",
     "EXECUTION LOOP & QUALITY ENGINE:",
-    "1. Call `summon_stage(goal, team_id?, custom_agents?, mode?, auto_start?, preflight?, scope?, language?)` — opens the Solomon Stage in `ready` state by default (`auto_start: false`) displaying the workflow overview so the user can review/edit before clicking **Run**. (Pass `auto_start: true` ONLY when the user explicitly uses `/solomon now` / `/solomon run` or asks to run immediately without preview.)",
-    "2. Once running (after the user clicks **Run** -> `start_stage_run(run_id?)`, or `auto_start: true`), execute each active wave without describing the squad or narrating intermediate turns in chat:",
+    "1. Call `summon_stage(goal, team_id?, custom_agents?, mode?, preflight?, scope?, language?)` — ALWAYS opens the Solomon Stage in `ready` state displaying the workflow overview. STOP and ask the user to confirm the workflow and whether they want to add/supplement or modify anything (via chat `update_run_team` or visually in `Customize`) before clicking **Run**.",
+    "2. ONLY AFTER the user confirms or clicks **Run** -> call `start_stage_run(run_id?, user_confirmed: true)`, then execute each active wave without describing the squad or narrating intermediate turns in chat:",
     "   - On subagent-capable hosts (`antigravity` / `claude-code` / `codex`), dispatch `parallel_briefs` (and `isolation.required` turns) concurrently via isolated subagents passing each `subagent_prompt` verbatim, then submit `step_complete(...)` as results return.",
     "   - On inline-only hosts (Claude Desktop) or lightweight control steps (`preflight`, `route`), roleplay faithfully following `instructions` and `prior_handoffs` and submit `step_complete(...)`.",
     "   - Keep `speech` strictly a short status/activity phrase (2–5 words in the user's language, e.g. 'Analyzing architecture', 'Đang phân tích') — NEVER put long prose in `speech`.",
@@ -217,8 +218,8 @@ function buildInstructions(store, clientInfo = null) {
     "5. When `completed`, present a clear, well-structured final answer in the user's language. Whenever the completed workflow is unsaved (ad-hoc `custom_agents`) or was modified during the session, DO NOT call `save_team` automatically — instead, at the end of your reply properly ask the user whether they would like to save this workflow (suggesting a clear name and asking about default/overwrite options), STOP, and ONLY call `save_team(..., user_confirmed: true)` after the user explicitly confirms in a follow-up reply.",
     "",
     "CUSTOMIZATION:",
-    "- The user can click `Customize` on the stage (or you can call `open_studio`) to open the visual Workflow Canvas customizer (drag nodes, pan/zoom the canvas, connect parallel branches, edit prompts, pick SoloBots characters & outfits: default / xmas / pool / beach).",
-    "- If the user clicks `Run` on a staged session (sends `Run` / `Chạy`), call `start_stage_run(run_id?)` (omit `run_id` to load the latest active run) to fetch the active brief and run the stage cleanly via `step_complete` without repeating the multi-agent description.",
+    "- Before clicking **Run**, the user can either reply in chat to add/remove agents, refine instructions, or supplement extra requirements/context (call `update_run_team` to update the staged workflow in-place while staying in `ready` state), OR click `Customize` on the stage (or `open_studio`) to edit visually on Canvas (drag nodes, pan/zoom, connect parallel branches, edit prompts, pick SoloBots characters & outfits: default / xmas / pool / beach).",
+    "- Once the user clicks `Run` on a staged session (sends `Run` / `Chạy`) or explicitly confirms in chat, call `start_stage_run(run_id?, user_confirmed: true)` (omit `run_id` to load the latest active run) to fetch the active brief and run the stage cleanly via `step_complete` without repeating the multi-agent description.",
     "- If the user explicitly asks in chat to create/save/edit/delete a workflow or change settings/outfits, call `save_team(..., user_confirmed: true)` / `delete_team` / `set_settings` directly.",
   ].join("\n");
 }
@@ -415,8 +416,8 @@ function summarizeRunText(run, brief, waitingApproval, engine, store, extra = {}
     lines.push("");
     lines.push(
       vi
-        ? "SÂN KHẤU ĐÃ SẴN SÀNG (CHƯA CHẠY): KHÔNG gọi `step_complete` hay `start_stage_run` ngay. Thẻ Sân khấu đã hiển thị sẵn phần mô tả đội hình multi-agent (agent, vai trò, nhiệm vụ, luồng chạy) và sẽ tự ẩn đi ngay khi người dùng bấm **Run**. Trên host có hiển thị thẻ Stage inline (Antigravity / Claude Desktop), KHÔNG viết lặp lại đoạn mô tả dài trong chat — chỉ dừng lại với tối đa 1 câu ngắn mời người dùng chỉnh sửa trong `Tuỳ chỉnh`/chat hoặc bấm **Run**. (Trên CLI terminal không có thẻ Stage inline, hãy tóm tắt ngắn gọn đội hình trên rồi chờ xác nhận.)"
-        : "STAGE READY (NOT RUNNING YET): Do NOT call `step_complete` or `start_stage_run` yet. The Solomon Stage card already displays the multi-agent squad overview (agents, roles, tasks, execution flow) and automatically hides it once the user clicks **Run**. On MCP App hosts with the inline Stage card (Antigravity / Claude Desktop), do NOT duplicate a long multi-agent description in chat — stop with at most 1 brief line inviting the user to customize or click **Run**. (On terminal-only CLIs without the inline stage UI, briefly summarize the squad above and wait for confirmation.)"
+        ? "CHỜ XÁC NHẬN WORKFLOW TRƯỚC KHI CHẠY (CHƯA CHẠY): TUYỆT ĐỐI KHÔNG gọi `start_stage_run` hay `step_complete` trong cùng lượt này. Hãy DỪNG LẠI và hỏi xác nhận người dùng xem workflow đề xuất đã ổn chưa và họ có muốn bổ sung thêm gì không (thêm/bớt agent, chỉnh vai trò/chỉ dẫn, bổ sung bối cảnh/ràng buộc hoặc tuỳ chỉnh trên Canvas) trước khi bấm **Run**. Trên host có hiển thị thẻ Stage inline (Antigravity / Claude Desktop), thẻ Sân khấu đã hiển thị sẵn đầy đủ đội hình & luồng chạy (và sẽ tự ẩn đi khi bấm **Run**) nên KHÔNG chép lại danh sách dài trong chat — chỉ nhắn 1–2 câu ngắn gọn hỏi xác nhận workflow và xem người dùng có muốn bổ sung/chỉnh sửa gì không (nếu họ muốn bổ sung qua chat thì gọi `update_run_team` rồi hỏi xác nhận lại) trước khi bấm **Run**. (Trên CLI terminal không có thẻ Stage inline, hãy tóm tắt ngắn gọn đội hình & luồng chạy trên rồi hỏi xác nhận và xem họ có muốn bổ sung gì không trước khi chạy.)"
+        : "WORKFLOW CONFIRMATION REQUIRED (NOT RUNNING YET): NEVER call `start_stage_run` or `step_complete` in this same turn. STOP here and ask the user to confirm the proposed workflow and whether they want to add or adjust anything (add/remove agents, refine roles/prompts, supplement extra context/constraints, or edit in Canvas) before clicking **Run**. On MCP App hosts with the inline Stage card (Antigravity / Claude Desktop), the Stage card already displays the full multi-agent squad & execution flow (and hides it automatically once **Run** is clicked), so do NOT duplicate a long squad dump in chat — write 1–2 concise sentences asking them to confirm the workflow and let you know if they want to add or tweak anything (call `update_run_team` if they ask for additions/edits in chat) before clicking **Run**. (On terminal-only CLIs without the inline Stage UI, briefly summarize the squad & waves above and ask whether they want to add/adjust anything before confirming to run.)"
     );
     return lines.join("\n");
   }
@@ -667,12 +668,12 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: { type: "string", description: "Display name of the agent." },
       role: { type: "string", description: "Short role/title shown under the bot." },
       prompt: { type: "string", description: "System instructions / persona for this agent." },
-      output_hint: { type: "string", description: "Optional expected output format." },
-      prior_lens: { type: "string", description: "Optional orthogonal framing lens (used in explore_prune / debate)." },
+      output_hint: { type: "string", description: "Optional concrete deliverable structure (e.g. comparison matrix, failure-mode table, executable checklist)." },
+      prior_lens: { type: "string", description: "Optional orthogonal analytical lens so parallel branches explore genuinely distinct angles (used in graph Wave 1, explore_prune, and debate)." },
       approval_after: { type: "boolean", description: "Pause for human approval after this agent finishes." },
-      is_critic: { type: "boolean", description: "Mark as scoring critic in critic_loop mode." },
-      is_synthesizer: { type: "boolean", description: "Mark as final chair/synthesizer in debate or explore_prune mode." },
-      is_judge: { type: "boolean", description: "Mark as pairwise tournament judge in explore_prune mode." },
+      is_critic: { type: "boolean", description: "Mark as Critic / Red-Team Auditor: in critic_loop runs scored rubric critique; in graph mode (Wave 2+) runs an isolated unbiased adversarial audit with Claim Attack Queue and blocker/major issue tracking." },
+      is_synthesizer: { type: "boolean", description: "Mark as Chief Synthesizer / Decision Architect (final convergence layer in graph, debate, or explore_prune)." },
+      is_judge: { type: "boolean", description: "Mark as Pairwise Tournament Judge (Copeland ranking) in explore_prune or multi-wave graph mode (Wave 2+ with >=2 incoming branches)." },
       is_preflight: { type: "boolean", description: "Mark as pre-flight ambiguity checker." },
       verify_after: {
         type: "array",
@@ -698,6 +699,8 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
 
   const GRAPH_SCHEMA = {
     type: "object",
+    description:
+      "Explicit directed DAG wiring (nodes + edges). Supports deep multi-wave architectures (e.g. Wave 1 parallel discovery -> Wave 2 isolated red-team/audit or pairwise judge -> Wave 3 chief synthesis with skip-edges from Wave 1 -> optional Wave 4 QA/execution). Wire __input__ -> Wave 1, inter-wave + skip edges, and terminal nodes -> __output__ using matching agent IDs.",
     properties: {
       nodes: {
         type: "object",
@@ -722,7 +725,7 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "summon_stage",
       title: "Solomon: Open Agent Stage",
       description:
-        "Prepare (or start) a multi-agent stage session, render the live animated SoloBots stage, and by default (auto_start: false) open in `ready` preview state showing all agents, roles, tasks, and sequential/parallel waves so the user can review or customize before clicking Run. Pass auto_start: true ONLY when the user explicitly uses `/solomon now` or asks to run immediately without preview.",
+        "Prepare a multi-agent stage session, render the live animated SoloBots stage, and ALWAYS open in `ready` confirmation state showing all agents, roles, tasks, and sequential/parallel waves so the user can review the workflow and add or adjust anything (via chat `update_run_team` or Canvas) before clicking Run. Never auto-starts execution.",
       stage: true,
       readOnly: false,
       inputSchema: {
@@ -740,7 +743,8 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
             minItems: 2,
             maxItems: 8,
             items: AGENT_SCHEMA,
-            description: "Ad-hoc list of 2–8 agents tailored on the fly for this session (matching the user's question language).",
+            description:
+              "Ad-hoc list of 2–8 agents tailored on the fly for this session (matching the user's question language). For complex/strategic/research/engineering goals, compose a deep 4–7 agent multi-wave graph with distinct `prior_lens`, Wave-2 `is_critic`/`is_judge` red-team/audit layer, Wave-3 `is_synthesizer`, and explicit `graph.edges`.",
           },
           mode: {
             type: "string",
@@ -785,22 +789,18 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
           title: { type: "string", description: "Optional short title." },
           context: { type: "string", description: "Optional extra background context or constraints." },
           stage_theme: { type: "string", enum: STAGE_THEMES },
-          auto_start: {
-            type: "boolean",
-            description:
-              "Default: false (preview-first). Opens stage in `ready` state displaying the workflow overview so the user can review or customize in Canvas before clicking Run. Pass true ONLY if the user explicitly used `/solomon now` or asked to run immediately without preview.",
-          },
         },
       },
       handler: async (args) => {
-        const startArgs = { ...(args || {}) };
-        if (startArgs.auto_start === undefined) startArgs.auto_start = false;
+        // Always require workflow confirmation before running — never allow auto-start bypass.
+        const startArgs = { ...(args || {}), auto_start: false };
         const { run, brief, wave_status, wave } = engine.startRun(startArgs);
         const strategy = getStrategy();
         const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
         payload.current_brief = brief;
         payload.wave_status = wave_status || run.status;
         payload.wave = wave || null;
+        payload.require_workflow_confirmation = true;
         payload.execution_strategy = strategy;
         return textResult(
           summarizeRunText(run, brief, null, engine, store, {
@@ -816,17 +816,42 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "start_stage_run",
       title: "Solomon: Run Stage",
       description:
-        "Start a staged (ready) Solomon run, fetch the active brief of an already-running run (e.g. after clicking Run or Approve on the stage), or re-run from the beginning. Omit `run_id` to target the latest run.",
+        "Start a confirmed (`ready`) Solomon workflow run, fetch the active brief of an already-running run (e.g. after the user clicked Run or Approve on the stage), or re-run after confirmation. NEVER call this in the same turn as `summon_stage` — ALWAYS confirm the workflow with the user first and ask if they want to add or adjust anything before clicking Run. Omit `run_id` to target the latest run.",
       stage: false,
       readOnly: false,
       inputSchema: {
         type: "object",
         properties: {
           run_id: { type: "string", description: "Optional Run ID to start or fetch active brief (omit to use the latest run)." },
+          user_confirmed: {
+            type: "boolean",
+            description:
+              "REQUIRED (must be true) when starting a staged (`ready`) or restarting a finished workflow. Set to true ONLY AFTER the user clicked **Run** on the stage OR explicitly confirmed the workflow in chat. NEVER set to true in the same turn as `summon_stage`.",
+          },
         },
       },
       handler: async (args) => {
-        const { run, brief, wave_status, wave } = engine.startPreparedRun(args?.run_id);
+        const targetRun = args?.run_id
+          ? engine.getRun(args.run_id, { fresh: true })
+          : engine.getLatestRun({ fresh: true });
+        if (!targetRun) {
+          throw new Error(args?.run_id ? `Run "${args.run_id}" not found.` : "No Solomon stage run found.");
+        }
+        if (targetRun.status !== "running" && args?.user_confirmed !== true) {
+          const vi = (targetRun.language || store.getSettings().language) === "vi";
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: vi
+                  ? "CHƯA THỂ CHẠY — BẮT BUỘC XÁC NHẬN WORKFLOW TRƯỚC: Phiên đang chờ người dùng xác nhận workflow. Hãy DỪNG LẠI và hỏi người dùng xem workflow đề xuất đã ổn chưa, họ có muốn bổ sung thêm gì không (thêm/bớt agent, chỉnh vai trò/chỉ dẫn, bổ sung bối cảnh hoặc tuỳ chỉnh trên Canvas) trước khi bấm **Run**. Chỉ gọi `start_stage_run(..., user_confirmed: true)` sau khi người dùng đã bấm **Run** hoặc xác nhận rõ ràng trong chat."
+                  : "CANNOT START YET — WORKFLOW CONFIRMATION REQUIRED: This run is awaiting user confirmation. STOP and ask the user to confirm the proposed workflow and whether they want to add or adjust anything (agents, roles/prompts, extra context, or Canvas edits) before clicking **Run**. Only call `start_stage_run(..., user_confirmed: true)` after the user clicks **Run** or explicitly confirms in chat.",
+              },
+            ],
+          };
+        }
+        const { run, brief, wave_status, wave } = engine.startPreparedRun(targetRun.run_id);
         const strategy = getStrategy();
         const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
         payload.current_brief = brief;
@@ -1476,23 +1501,35 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     },
     {
       name: "update_run_team",
-      title: "Solomon: Cập nhật đội của phiên (App UI)",
-      description: "Sync edited Canvas workflow team onto an active/ready run.",
+      title: "Solomon: Cập nhật Workflow trước khi chạy",
+      description:
+        "Update a staged (`ready`) run's workflow/agents, graph, goal, or extra context/constraints in-place (keeps status `ready` and updates the live Stage card automatically) when the user wants to add, remove, or tweak anything before clicking Run. Also used by Canvas to sync edits onto the run.",
       stage: false,
-      appOnly: true,
       readOnly: false,
       inputSchema: {
         type: "object",
-        required: ["run_id", "team"],
         properties: {
-          run_id: { type: "string" },
-          team: { type: "object" },
+          run_id: { type: "string", description: "Optional Run ID to update (omit to target the latest staged run)." },
+          team: { type: "object", description: "Updated workflow/team object (name, mode, agents, graph, rubric, verifiers, etc.)." },
+          goal: { type: "string", description: "Optional refined goal if the user expanded or adjusted the request." },
+          context: { type: "string", description: "Optional additional context, constraints, or requirements supplemented by the user." },
         },
       },
       handler: async (args) => {
-        const run = engine.updateRunTeam(args.run_id, args.team);
+        const run = engine.updateRunTeam(args?.run_id, args?.team, {
+          goal: args?.goal,
+          context: args?.context,
+        });
+        const strategy = getStrategy();
         const payload = engine.getAppPayload({ runId: run.run_id, initialTab: "stage" });
-        return textResult("ok", payload);
+        payload.current_brief = null;
+        payload.wave_status = run.status;
+        payload.require_workflow_confirmation = run.status === "ready";
+        payload.execution_strategy = strategy;
+        return textResult(
+          summarizeRunText(run, null, run.pending_approval, engine, store, { strategy }),
+          payload
+        );
       },
     },
     {
@@ -1526,12 +1563,12 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
       name: "solomon",
       title: "Solomon: Run /solomon Command",
       description:
-        "Invoke Solomon cleanly: <goal>, create <description>, debate <topic>, loop <task>, explore <goal>, router <goal>, graph <goal>, plan <goal>, @<workflow_id> <goal>, studio, teams, help.",
+        "Invoke Solomon cleanly: <goal>, create <description>, debate <topic>, loop <task>, explore <goal>, router <goal>, graph <goal>, @<workflow_id> <goal>, studio, teams, help. Always confirms the workflow before running.",
       arguments: [
         {
           name: "command",
           description:
-            "Command or goal (e.g. 'create 3-agent PR review workflow', 'debate Go vs Node?', 'loop Rewrite intro', 'plan ...', '@my-team ...', 'studio'). Leave empty for help.",
+            "Command or goal (e.g. 'create 3-agent PR review workflow', 'debate Go vs Node?', 'loop Rewrite intro', '@my-team ...', 'studio'). Leave empty for help.",
           required: false,
         },
       ],
@@ -1710,13 +1747,13 @@ export function createProtocolHandler({ store, engine, stageHtmlPath }) {
     }
     if (name === "custom-squad") {
       return {
-        description: "Prepare an ad-hoc squad on the Solomon stage for review before running",
+        description: "Prepare an ad-hoc squad on the Solomon stage for workflow confirmation before running",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: `Call \`summon_stage\` with \`auto_start=false\` and \`custom_agents\` (matching the user's language) for these roles: ${args.roles || "Analyst, Critic, Synthesizer"} to solve:\n\n${args.goal || "(missing goal)"}\n\nPause in \`ready\` state so the user can review the workflow overview or customize in Canvas before clicking Run.`,
+              text: `Call \`summon_stage\` with \`custom_agents\` (matching the user's language) for these roles: ${args.roles || "Analyst, Critic, Synthesizer"} to solve:\n\n${args.goal || "(missing goal)"}\n\nSTOP in \`ready\` state, confirm the workflow with the user, and ask whether they want to add or adjust anything (via chat or Canvas) before clicking Run.`,
             },
           },
         ],

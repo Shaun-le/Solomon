@@ -10,9 +10,10 @@ import {
   isBetterQualityTuple,
   normalizeRubric,
   recordClaims,
+  recordIssues,
   validateProducerResolution,
 } from "./quality.mjs";
-import { detectLanguage, LANGUAGES, normalizeTeam, OUTFIT_SETS, slugify } from "./types.mjs";
+import { detectLanguage, inferGraphLayers, LANGUAGES, normalizeTeam, OUTFIT_SETS, slugify } from "./types.mjs";
 import { normalizeVerifiers, runVerifiers } from "./verifier.mjs";
 
 const MAX_FEED = 60;
@@ -165,6 +166,13 @@ export function buildIsolatedSubagentPrompt({
     optFields.push(`"issue_updates": [{ "id": "ISS-1", "status": "fixed|open|regressed", "note": "..." }]`);
     optFields.push(`"checked_points": ["..."]`);
     optFields.push(`"claim_verdicts": [{ "id": "CLM-1", "verdict": "holds|weakened|falsified", "counter_example": "..." }]`);
+  } else if (turn.phase === "audit") {
+    optFields.push(`"issues": [{ "severity": "blocker|major|minor", "location": "...", "problem": "...", "fix_hint": "..." }]`);
+    optFields.push(`"claim_verdicts": [{ "id": "C1", "verdict": "holds|weakened|falsified", "counter_example": "..." }]`);
+    optFields.push(`"claims": [{ "statement": "...", "basis": "verified|inferred|assumption", "risk_if_false": "high|medium|low" }]`);
+  } else if (turn.phase === "synthesis" || turn.phase === "synthesize" || turn.phase === "crossover") {
+    optFields.push(`"resolved_issues": [{ "id": "ISS-1", "resolution": "..." }]`);
+    optFields.push(`"claims": [{ "statement": "...", "basis": "verified|inferred|assumption", "risk_if_false": "high|medium|low" }]`);
   } else if (turn.phase === "produce" && (turn.round || 1) > 1) {
     optFields.push(`"resolved_issues": [{ "id": "ISS-1", "resolution": "..." }]`);
     optFields.push(`"claims": [{ "statement": "...", "basis": "verified|inferred|assumption", "risk_if_false": "high|medium|low" }]`);
@@ -638,16 +646,33 @@ export class StageEngine {
   }
 
   /**
-   * Update a run's team (e.g. after editing agents/graph/outfits in Canvas).
-   * If the run has not finished or is ready/cancelled, rebuilds queue cleanly;
+   * Update a run's team and/or goal/context (e.g. after editing agents/graph/outfits in Canvas
+   * or supplementing requirements via chat before clicking Run).
+   * If the run is ready/cancelled/completed, rebuilds queue cleanly and keeps status "ready";
    * if currently running, updates bot visuals/outfits in-place without losing progress.
    */
-  updateRunTeam(runId, rawTeam) {
-    const run = this.getRun(runId);
-    if (!run) throw new Error(`Không tìm thấy phiên "${runId}".`);
-    const team = normalizeTeam(rawTeam, { builtin: Boolean(rawTeam?.builtin) });
-    run.team = team;
+  updateRunTeam(runId, rawTeam, { goal, context } = {}) {
+    const run = runId ? this.getRun(runId, { fresh: true }) : this.getLatestRun({ fresh: true });
+    if (!run) {
+      throw new Error(runId ? `Không tìm thấy phiên "${runId}".` : "No Solomon stage run found.");
+    }
+    if (rawTeam && typeof rawTeam === "object") {
+      const team = normalizeTeam(rawTeam, { builtin: Boolean(rawTeam?.builtin) });
+      run.team = team;
+    }
+    if (typeof goal === "string" && goal.trim()) {
+      const prevGoal = run.goal;
+      const cleanGoal = goal.trim();
+      run.goal = cleanGoal;
+      if (!run.title || run.title === String(prevGoal || "").slice(0, 120)) {
+        run.title = cleanGoal.slice(0, 120);
+      }
+    }
+    if (typeof context === "string") {
+      run.context = context.trim().slice(0, 6000);
+    }
 
+    const team = run.team;
     if (run.status === "ready" || run.status === "cancelled" || run.status === "completed") {
       const now = new Date().toISOString();
       run.agent_states = this.initAgentStates(team.agents, now);
@@ -711,18 +736,28 @@ export class StageEngine {
       return this.buildGraphWavesQueue(agents, team.graph.edges);
     }
 
-    // If `mode === "graph"` without explicit edges, auto-infer parallel fan-out -> synthesizer fan-in
+    // If `mode === "graph"` without explicit edges, auto-infer layered parallel fan-out -> (optional critics/judges) -> synthesizer fan-in
     if (team.mode === "graph") {
-      const explicitSynth = agents.find((a) => a.is_synthesizer);
-      const synth = explicitSynth || (agents.length >= 3 ? agents[agents.length - 1] : null);
-      if (synth) {
-        const workers = agents.filter((a) => a.id !== synth.id);
-        return [
-          ...workers.map((w) => ({ agent_id: w.id, phase: "execute", round: 1, wave: 0, done: false })),
-          { agent_id: synth.id, phase: "synthesis", round: 1, wave: 1, done: false },
-        ];
+      const { workers, reviewers, synth } = inferGraphLayers(agents);
+      const q = [];
+      let w = 0;
+      if (workers.length) {
+        const workerWave = w++;
+        for (const ag of workers) {
+          q.push({ agent_id: ag.id, phase: "execute", round: 1, wave: workerWave, done: false });
+        }
       }
-      return agents.map((a) => ({ agent_id: a.id, phase: "execute", round: 1, wave: 0, done: false }));
+      if (reviewers.length) {
+        const revWave = w++;
+        for (const r of reviewers) {
+          const revPhase = r.is_judge && workers.length >= 2 ? "pairwise_judge" : "audit";
+          q.push({ agent_id: r.id, phase: revPhase, round: 1, wave: revWave, done: false });
+        }
+      }
+      if (synth) {
+        q.push({ agent_id: synth.id, phase: "synthesis", round: 1, wave: w++, done: false });
+      }
+      return q;
     }
 
     if (team.mode === "explore_prune") {
@@ -786,43 +821,60 @@ export class StageEngine {
 
   buildGraphWavesQueue(agents, edges) {
     const ids = agents.map((a) => a.id);
+    const agentMap = new Map(agents.map((a) => [a.id, a]));
     const idSet = new Set(ids);
     const inDeg = new Map(ids.map((id) => [id, 0]));
     const adj = new Map(ids.map((id) => [id, []]));
+    const inParents = new Map(ids.map((id) => [id, new Set()]));
 
     for (const e of edges) {
       if (idSet.has(e.from) && idSet.has(e.to) && e.from !== e.to) {
         adj.get(e.from).push(e.to);
         inDeg.set(e.to, inDeg.get(e.to) + 1);
+        inParents.get(e.to).add(e.from);
       }
     }
 
     const placed = new Set();
-    const queue = [];
-    let wave = 0;
+    const waves = [];
 
     while (placed.size < ids.length) {
       const ready = ids.filter((id) => !placed.has(id) && inDeg.get(id) === 0);
       if (!ready.length) {
         // Cycle fallback: place remaining agents in one wave
-        for (const id of ids) {
-          if (!placed.has(id)) {
-            placed.add(id);
-            queue.push({ agent_id: id, phase: "execute", round: 1, wave, done: false });
-          }
-        }
+        const rem = ids.filter((id) => !placed.has(id));
+        for (const id of rem) placed.add(id);
+        waves.push(rem);
         break;
       }
-      for (const id of ready) {
-        placed.add(id);
-        queue.push({ agent_id: id, phase: "execute", round: 1, wave, done: false });
-      }
+      for (const id of ready) placed.add(id);
+      waves.push(ready);
       for (const id of ready) {
         for (const next of adj.get(id)) {
           inDeg.set(next, Math.max(0, inDeg.get(next) - 1));
         }
       }
-      wave += 1;
+    }
+
+    const totalWaves = waves.length;
+    const queue = [];
+    for (let w = 0; w < totalWaves; w += 1) {
+      const waveIds = waves[w];
+      for (const id of waveIds) {
+        const ag = agentMap.get(id);
+        const parentCount = inParents.get(id)?.size || 0;
+        let phase = "execute";
+        if (ag?.is_judge && w > 0 && parentCount >= 2) {
+          phase = "pairwise_judge";
+        } else if (ag?.is_critic && w > 0 && parentCount >= 1) {
+          phase = "audit";
+        } else if (ag?.is_synthesizer && w > 0) {
+          phase = "synthesis";
+        } else if (totalWaves >= 2 && w === totalWaves - 1 && waveIds.length === 1 && parentCount >= 2) {
+          phase = "synthesis";
+        }
+        queue.push({ agent_id: id, phase, round: 1, wave: w, done: false });
+      }
     }
 
     return queue;
@@ -929,6 +981,8 @@ export class StageEngine {
         return vi ? "Đang tổng hợp" : "Synthesizing";
       case "critique":
         return vi ? "Đang chấm điểm" : "Scoring draft";
+      case "audit":
+        return vi ? "Đang phản biện & kiểm toán" : "Auditing & red-teaming";
       case "produce":
         return vi ? "Đang soạn thảo" : "Drafting";
       default:
@@ -1184,9 +1238,19 @@ export class StageEngine {
     st.notes = [...(st.notes || []).slice(-7), cleanSpeech];
     st.updated_at = now;
 
-    // P2: Record producer issue resolutions, claims, and claim verdicts
+    // P2: Record producer issue resolutions, non-loop audit issues, claims, and claim verdicts
     if (resolved_issues) {
       attachProducerResolutions(quality.issue_ledger, resolved_issues, turn.round);
+    }
+    if (
+      Array.isArray(issues) &&
+      issues.length &&
+      !(run.team.mode === "critic_loop" && turn.phase === "critique")
+    ) {
+      recordIssues(quality.issue_ledger, issues, {
+        round: turn.round,
+        authorId: agent.id,
+      });
     }
     if (Array.isArray(claims) && claims.length) {
       recordClaims(quality.claim_ledger, claims, {
@@ -1304,9 +1368,14 @@ export class StageEngine {
       this.handleAutoRoute(run, selected_agents);
     } else if (run.team.mode === "critic_loop" && turn.phase === "critique") {
       this.handleCriticLoopEvaluation(run, record, critiqueEval);
-    } else if (run.team.mode === "explore_prune" && turn.phase === "pairwise_judge") {
-      const explorerIds = [...new Set(run.history.filter((h) => h.phase === "explore").map((h) => h.agent_id))];
-      quality.pairwise = evaluatePairwiseRankings(explorerIds, pairwise_comparisons);
+    } else if (turn.phase === "pairwise_judge") {
+      const candidateIds =
+        run.team.mode === "explore_prune"
+          ? [...new Set(run.history.filter((h) => h.phase === "explore").map((h) => h.agent_id))]
+          : [...new Set(this.selectPriorHandoffs(run, turn).map((h) => h.agent_id))];
+      if (run.team.mode === "explore_prune" || (candidateIds.length >= 2 && Array.isArray(pairwise_comparisons) && pairwise_comparisons.length)) {
+        quality.pairwise = evaluatePairwiseRankings(candidateIds, pairwise_comparisons);
+      }
     }
 
     // Check human approval gate
@@ -1756,7 +1825,7 @@ export class StageEngine {
   }
 
   isCriticLikeTurn(agent, turn) {
-    if (["critique", "rebuttal", "pairwise_judge"].includes(turn.phase)) return true;
+    if (["critique", "audit", "rebuttal", "pairwise_judge"].includes(turn.phase)) return true;
     if (agent.is_critic || agent.is_judge) return true;
     const hay = `${agent.id} ${agent.name} ${agent.role}`.toLowerCase();
     return /critic|review|judge|skeptic|audit|qa|phan bien|hoai nghi|giam khao|kiem dinh|bao mat/.test(hay);
@@ -1827,6 +1896,9 @@ export class StageEngine {
       );
     }
 
+    const priorHandoffs = this.selectPriorHandoffs(run, turn);
+    const hasDownstreamWaves = run.queue.some((q) => (q.wave ?? 0) > (turn.wave ?? 0));
+
     if (turn.phase === "preflight") {
       extras.push(
         vi
@@ -1868,10 +1940,31 @@ export class StageEngine {
       );
     } else if (turn.phase === "pairwise_judge") {
       const explorerIds = [...new Set(run.history.filter((h) => h.phase === "explore").map((h) => h.agent_id))];
+      const candidateIds = explorerIds.length
+        ? explorerIds
+        : [...new Set(priorHandoffs.map((h) => h.agent_id))];
       extras.push(
         vi
-          ? `GIAI ĐOẠN TRỌNG TÀI ĐẤU CẶP (Pairwise Judge): So sánh đối đầu từng cặp giữa các phương án (${explorerIds.join(", ")}) dưới các tình huống biên khắc nghiệt nhất thay vì chấm cảm tính đơn lẻ. Truyền mảng \`pairwise_comparisons\` ([{ option_a, option_b, winner, scenario, reason }]).`
-          : `PAIRWISE JUDGE PHASE: Compare every pair of options (${explorerIds.join(", ")}) head-to-head under tough edge-case scenarios instead of isolated scoring. Pass \`pairwise_comparisons\` ([{ option_a, option_b, winner, scenario, reason }]).`
+          ? `GIAI ĐOẠN TRỌNG TÀI ĐẤU CẶP (Pairwise Judge): So sánh đối đầu từng cặp giữa các phương án (${candidateIds.join(", ")}) dưới các tình huống biên khắc nghiệt nhất thay vì chấm cảm tính đơn lẻ. Truyền mảng \`pairwise_comparisons\` ([{ option_a, option_b, winner, scenario, reason }]).`
+          : `PAIRWISE JUDGE PHASE: Compare every pair of options (${candidateIds.join(", ")}) head-to-head under tough edge-case scenarios instead of isolated scoring. Pass \`pairwise_comparisons\` ([{ option_a, option_b, winner, scenario, reason }]).`
+      );
+    } else if (turn.phase === "audit") {
+      const customRubric = normalizeRubric(run.team.rubric);
+      const rubricHint = customRubric
+        ? "\n" +
+          (vi ? "Tiêu chí kiểm toán (Rubric):\n" : "Audit rubric:\n") +
+          customRubric
+            .map((d) =>
+              vi
+                ? `- \`${d.id}\` (${d.label}, trọng số ${Math.round(d.weight * 100)}%, sàn < ${d.min})`
+                : `- \`${d.id}\` (${d.label}, weight ${Math.round(d.weight * 100)}%, floor < ${d.min})`
+            )
+            .join("\n")
+        : "";
+      extras.push(
+        vi
+          ? `GIAI ĐOẠN KIỂM TOÁN & PHẢN BIỆN ĐỘC LẬP (Red-Team Audit): Đối chiếu chéo các nhánh đầu vào để tìm mâu thuẫn, điểm mù, thiên kiến sống sót, số liệu thiếu căn cứ hoặc giả định rủi ro cao. Phản biện trực tiếp bằng \`claim_verdicts\` (\`holds | weakened | falsified\` + \`counter_example\`) và ghi rõ các lỗ hổng bắt buộc xử lý vào \`issues\` (\`severity\`: \`blocker | major | minor\`, \`problem\`, \`fix_hint\`) để tầng Tổng hợp giải quyết triệt để.${rubricHint}`
+          : `INDEPENDENT RED-TEAM & AUDIT PHASE: Cross-examine all incoming branches for contradictions, blind spots, survivorship bias, unsupported numbers, and fragile assumptions. Stress-test claims via \`claim_verdicts\` (\`holds | weakened | falsified\` + \`counter_example\`) and log concrete defects in \`issues\` (\`severity\`: \`blocker | major | minor\`, \`problem\`, \`fix_hint\`) that the downstream Synthesis layer must resolve.${rubricHint}`
       );
     } else if (turn.phase === "crossover") {
       const pw = quality.pairwise;
@@ -1903,8 +1996,52 @@ export class StageEngine {
     } else if (turn.phase === "synthesis" || turn.phase === "synthesize") {
       extras.push(
         vi
-          ? "GIAI ĐOẠN TỔNG HỢP CUỐI: Cân đo tất cả đóng góp từ các agent trước, nêu rõ đánh đổi và chốt câu trả lời hoàn chỉnh cho người dùng."
-          : "FINAL SYNTHESIS PHASE: Weigh all prior agent contributions, surface key tradeoffs clearly, and deliver a complete final answer."
+          ? "GIAI ĐOẠN TỔNG HỢP CUỐI: Cân đo tất cả đóng góp từ các tầng trước, loại bỏ giả định đã bị bác bỏ, xử lý triệt để các rủi ro/lỗ hổng từ tầng phản biện, nêu rõ đánh đổi và chốt phương án hoàn chỉnh có thể hành động ngay."
+          : "FINAL SYNTHESIS PHASE: Weigh all prior layer contributions, eliminate falsified claims, resolve every blocker/major finding from the audit layer, surface tradeoffs clearly, and deliver an actionable final answer."
+      );
+      const pw = quality.pairwise;
+      if (pw && Array.isArray(pw.standings) && pw.standings.length) {
+        const table = pw.standings
+          .map((s, idx) =>
+            vi
+              ? `#${idx + 1} \`${s.id}\`: ${s.wins} thắng / ${s.losses} thua / ${s.ties} hoà (Copeland=${s.score})`
+              : `#${idx + 1} \`${s.id}\`: ${s.wins}W / ${s.losses}L / ${s.ties}T (Copeland=${s.score})`
+          )
+          .join("\n");
+        extras.push(
+          vi
+            ? `BẢNG XẾP HẠNG ĐẤU CẶP TỪ TRỌNG TÀI:\n${table}`
+            : `PAIRWISE JUDGE STANDINGS:\n${table}`
+        );
+      }
+      const openAuditIssues = quality.issue_ledger.filter(
+        (i) => i.status !== "fixed" && (i.severity === "blocker" || i.severity === "major")
+      );
+      if (openAuditIssues.length) {
+        const list = openAuditIssues
+          .map(
+            (i) =>
+              `- ${i.id} [${i.severity}]${i.location ? ` (${i.location})` : ""}: ${i.problem}${
+                i.fix_hint ? (vi ? ` -> Gợi ý: ${i.fix_hint}` : ` -> Hint: ${i.fix_hint}`) : ""
+              }`
+          )
+          .join("\n");
+        extras.push(
+          vi
+            ? `LỖ HỔNG TỪ TẦNG PHẢN BIỆN CẦN XỬ LÝ TRIỆT ĐỂ (ghi nhận cách xử lý trong câu trả lời cuối và \`resolved_issues\`):\n${list}`
+            : `OPEN ISSUES FROM AUDIT / RED-TEAM LAYER (address every item in the final answer and \`resolved_issues\`):\n${list}`
+        );
+      }
+    } else if (turn.phase === "execute" && run.team.mode === "graph" && hasDownstreamWaves) {
+      const lensHint = agent.prior_lens
+        ? vi
+          ? ` Lăng kính chuyên sâu bắt buộc: ${agent.prior_lens}.`
+          : ` Required analytical lens: ${agent.prior_lens}.`
+        : "";
+      extras.push(
+        vi
+          ? `NHÁNH CHUYÊN SÂU ĐA TẦNG:${lensHint} Đi thẳng vào phân tích chiều sâu với bằng chứng, số liệu, cơ chế cụ thể (tránh nói chung chung). Nộp kèm \`key_points\` và 2–4 giả định/luận điểm cốt lõi vào \`claims\` (\`basis\`: \`verified | inferred | assumption\`, \`risk_if_false\`: \`high | medium | low\`) để tầng kiểm toán phía sau có thể đối chiếu và phản biện chính xác.`
+          : `DEEP GRAPH LAYER:${lensHint} Go deep with concrete evidence, numbers, and mechanisms (avoid generic summaries). Include concise \`key_points\` and 2–4 core claims/assumptions in \`claims\` (\`basis\`: \`verified | inferred | assumption\`, \`risk_if_false\`: \`high | medium | low\`) so downstream audit and synthesis layers can stress-test them rigorously.`
       );
     } else if (turn.phase === "critique") {
       const activeRubric = normalizeRubric(run.team.rubric) || DEFAULT_CRITIC_RUBRIC;
@@ -2079,7 +2216,6 @@ export class StageEngine {
       );
     }
 
-    const priorHandoffs = this.selectPriorHandoffs(run, turn);
     const doneSteps = run.queue.filter((q) => q.done).length;
 
     const requiredParams = ["run_id", "agent_id", "speech", "output"];
@@ -2092,7 +2228,7 @@ export class StageEngine {
     let isolation;
     if (isParallelWave) {
       isolation = { mode: "parallel_subagents", required: true, reason: "parallel_wave" };
-    } else if (["critique", "pairwise_judge", "rebuttal"].includes(turn.phase)) {
+    } else if (["critique", "audit", "pairwise_judge", "rebuttal"].includes(turn.phase)) {
       isolation = { mode: "isolated_subagent", required: true, reason: "adversarial_unbiased" };
     } else if (["preflight", "route"].includes(turn.phase)) {
       isolation = { mode: "inline", required: false, reason: "lightweight_control" };
@@ -2182,6 +2318,7 @@ export class StageEngine {
             run_id: run.run_id,
             title: run.title,
             goal: run.goal,
+            context: run.context || "",
             language: this.runLanguage(run),
             status: run.status,
             created_at: run.created_at,

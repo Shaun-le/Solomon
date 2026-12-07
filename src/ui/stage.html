@@ -587,6 +587,15 @@
     color: var(--faint);
     font-size: 10.5px;
   }
+  .rb-context {
+    font-size: 11px;
+    color: var(--ink-2);
+    padding: 5px 9px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--hairline);
+    line-height: 1.35;
+  }
   .rb-agents {
     display: flex;
     flex-direction: column;
@@ -1956,8 +1965,13 @@
       outfit: "Trang phục",
       outfit_pieces: "Phối lẻ",
       prompt: "System prompt",
+      prior_lens: "Lăng kính phân tích (tuỳ chọn)",
+      prior_lens_ph: "vd: Góc nhìn rủi ro, dữ liệu định lượng…",
+      output_hint: "Định dạng đầu ra (tuỳ chọn)",
+      output_hint_ph: "vd: Bảng so sánh + checklist hành động",
       approval_after: "Chờ duyệt sau bước này",
-      is_critic: "Giám khảo chấm điểm",
+      is_critic: "Phản biện / Kiểm toán",
+      is_judge: "Trọng tài đấu cặp",
       is_synth: "Chủ toạ tổng hợp",
       workflow_title: "Cấu hình Workflow",
       team_name: "Tên đội hình",
@@ -1980,13 +1994,14 @@
       stop_sent: "Đã dừng phiên",
       no_chat_surface: "Gõ /solomon hoặc @solomon (hoặc $solomon) trong khung chat để chạy agent",
       empty_title: "Chưa có workflow nào được cài",
-      empty_desc: "Mô tả workflow bạn muốn ngay trong khung chat để Solomon tự thiết kế và cài đặt, hoặc gõ /solomon <mục tiêu> hay @solomon <mục tiêu> để chạy ngay đội hình tạm.",
+      empty_desc: "Mô tả workflow bạn muốn ngay trong khung chat để Solomon tự thiết kế và cài đặt, hoặc gõ /solomon <mục tiêu> hay @solomon <mục tiêu> để đề xuất đội hình xác nhận trước khi chạy.",
       create_via_chat: "Tạo bằng chat",
       open_canvas: "Mở Canvas",
       chat_prompt_sent: "Đã gửi yêu cầu tạo workflow vào chat",
       ready_flow: "Luồng chạy",
+      ready_context: "Bổ sung",
       ready_parallel: "song song",
-      ready_hint: "Chỉnh trong Tuỳ chỉnh hoặc chat, rồi bấm Run",
+      ready_hint: "Xác nhận hoặc bổ sung qua chat / Tuỳ chỉnh trước khi bấm Run",
       tag_critic: "Giám khảo",
       tag_synth: "Tổng hợp",
       tag_judge: "Trọng tài",
@@ -2043,8 +2058,13 @@
       outfit: "Outfit",
       outfit_pieces: "Mix pieces",
       prompt: "System prompt",
+      prior_lens: "Analytical lens (optional)",
+      prior_lens_ph: "e.g. Risk-first, quantitative unit economics…",
+      output_hint: "Output format (optional)",
+      output_hint_ph: "e.g. Comparison matrix + action checklist",
       approval_after: "Pause for approval after step",
-      is_critic: "Scoring critic",
+      is_critic: "Critic / Red-Team auditor",
+      is_judge: "Pairwise judge",
       is_synth: "Final synthesizer",
       workflow_title: "Workflow Settings",
       team_name: "Team name",
@@ -2067,13 +2087,14 @@
       stop_sent: "Run stopped",
       no_chat_surface: "Use /solomon or @solomon (or $solomon) in chat to run agents",
       empty_title: "No workflows installed yet",
-      empty_desc: "Describe the workflow you want in chat and Solomon will design and install it for you — or run /solomon <goal> / @solomon <goal> to spin up and run an ad-hoc squad right away.",
+      empty_desc: "Describe the workflow you want in chat and Solomon will design and install it for you — or run /solomon <goal> / @solomon <goal> to propose a tailored squad to review and confirm before running.",
       create_via_chat: "Create via chat",
       open_canvas: "Open Canvas",
       chat_prompt_sent: "Sent workflow request to chat",
       ready_flow: "Flow",
+      ready_context: "Notes",
       ready_parallel: "parallel",
-      ready_hint: "Edit in Customize or chat, then click Run",
+      ready_hint: "Confirm or add changes via chat / Customize before Run",
       tag_critic: "Critic",
       tag_synth: "Synthesizer",
       tag_judge: "Judge",
@@ -2279,39 +2300,66 @@
     const vi = lang() === "vi";
     return cloneTeamForCanvas({
       id: "",
-      name: vi ? "Workflow mới" : "New Workflow",
-      description: "",
+      name: vi ? "Workflow chuyên sâu mới" : "New Deep Workflow",
+      description: vi
+        ? "Đồ thị 3 tầng: phân tích song song → phản biện độc lập → tổng hợp chiến lược."
+        : "3-wave deep DAG: parallel analysis -> isolated red-team audit -> chief synthesis.",
       mode: "graph",
       outfit: "default",
       agents: [
         {
-          id: "analyst",
-          name: vi ? "Phân tích" : "Analyst",
-          role: "Analyst",
+          id: "deep-analyst",
+          name: vi ? "Phân Tích Chiều Sâu" : "Deep Analyst",
+          role: vi ? "Nghiên cứu & dữ liệu" : "Research & Evidence",
+          prior_lens: vi ? "Bằng chứng định lượng & cơ chế cốt lõi" : "Quantitative evidence & first principles",
           prompt: vi
-            ? "Phân tích yêu cầu rõ ràng và đề xuất hướng đi có cấu trúc."
-            : "Break down the request clearly and propose a structured approach.",
+            ? "Phân tích sâu cấu trúc bài toán, bằng chứng và số liệu cụ thể; tách rõ dữ kiện đã kiểm chứng với giả định rủi ro cao."
+            : "Analyze the core problem structure with concrete evidence and numbers; separate verified facts from high-risk assumptions.",
           bot: { cast: "scout", color: "#3B9EF5", head: "visor", prop: "magnifier", outfit: [] },
         },
         {
-          id: "reviewer",
-          name: vi ? "Phản biện" : "Reviewer",
-          role: "Critic",
+          id: "execution-specialist",
+          name: vi ? "Chuyên Gia Thực Thi" : "Execution Specialist",
+          role: vi ? "Khả thi & vận hành" : "Feasibility & Tradeoffs",
+          prior_lens: vi ? "Nguồn lực thực tế, chi phí & nút thắt triển khai" : "Real-world constraints, cost & bottlenecks",
           prompt: vi
-            ? "Kiểm định điểm yếu, rủi ro, trường hợp biên và đề xuất cải thiện cụ thể."
-            : "Challenge weak assumptions, surface risks and edge cases, and suggest concrete improvements.",
+            ? "Đánh giá phương án triển khai thực tế, chi phí cơ hội, nguồn lực cần thiết và các nút thắt vận hành dễ gặp."
+            : "Evaluate practical execution paths, opportunity costs, required resources, and operational bottlenecks.",
+          bot: { cast: "empirical", color: "#16B47E", head: "antenna2", prop: "none", outfit: [] },
+        },
+        {
+          id: "red-team",
+          name: vi ? "Kiểm Toán Phản Biện" : "Red-Team Auditor",
+          role: vi ? "Soi lỗ hổng & rủi ro" : "Adversarial Critic",
+          is_critic: true,
+          prompt: vi
+            ? "Đối chiếu chéo 2 nhánh đầu vào để tìm mâu thuẫn, điểm mù, thiên kiến sống sót và giả định dễ gãy; chỉ ra lỗ hổng bắt buộc phải xử lý."
+            : "Cross-examine incoming branches for contradictions, blind spots, survivorship bias, and fragile assumptions; surface concrete defects to fix.",
           bot: { cast: "critic", color: "#F59E0B", head: "hat", prop: "stamp", outfit: [] },
         },
         {
           id: "synthesizer",
-          name: vi ? "Tổng hợp" : "Synthesizer",
-          role: "Lead",
+          name: vi ? "Chiến Lược Gia Tổng Hợp" : "Chief Synthesizer",
+          role: vi ? "Chốt phương án & lộ trình" : "Synthesis & Roadmap",
+          is_synthesizer: true,
           prompt: vi
-            ? "Tổng hợp kết quả thành câu trả lời cuối cùng mạch lạc, thực tế."
-            : "Synthesize all contributions into a crisp, actionable final answer.",
-          bot: { cast: "idea", color: "#9B5CF6", head: "antenna", prop: "book", outfit: [] },
+            ? "Tổng hợp bằng chứng từ tầng 1, xử lý triệt để mọi phản biện từ tầng 2, loại bỏ giả định bị bác bỏ và chốt lộ trình hành động rõ ràng."
+            : "Synthesize Wave 1 evidence, resolve every Wave 2 red-team defect, discard falsified assumptions, and deliver an actionable blueprint.",
+          bot: { cast: "lead", color: "#9B5CF6", head: "crown", prop: "book", outfit: [] },
         },
       ],
+      graph: {
+        edges: [
+          { from: "__input__", to: "deep-analyst" },
+          { from: "__input__", to: "execution-specialist" },
+          { from: "deep-analyst", to: "red-team" },
+          { from: "execution-specialist", to: "red-team" },
+          { from: "deep-analyst", to: "synthesizer" },
+          { from: "execution-specialist", to: "synthesizer" },
+          { from: "red-team", to: "synthesizer" },
+          { from: "synthesizer", to: "__output__" },
+        ],
+      },
     });
   }
 
@@ -2344,6 +2392,41 @@
     const agents = team.agents || [];
     if (!agents.length) return [];
     const edges = [];
+
+    if (team.mode === "graph") {
+      const explicitSynth = agents.find(a => a.is_synthesizer) || null;
+      const synth = explicitSynth || (agents.length >= 3 ? agents[agents.length - 1] : null);
+      const nonSynth = synth ? agents.filter(a => a.id !== synth.id) : [...agents];
+      const explicitReviewers = nonSynth.filter(a => a.is_critic || a.is_judge);
+      const baseWorkers = nonSynth.filter(a => !a.is_critic && !a.is_judge);
+      const hasReviewLayer = baseWorkers.length > 0 && explicitReviewers.length > 0;
+      const workers = hasReviewLayer ? baseWorkers : nonSynth;
+      const reviewers = hasReviewLayer ? explicitReviewers : [];
+
+      for (const w of workers) {
+        edges.push({ from: "__input__", to: w.id });
+      }
+      if (reviewers.length) {
+        for (const w of workers) {
+          for (const r of reviewers) {
+            edges.push({ from: w.id, to: r.id });
+          }
+        }
+        if (synth) {
+          for (const w of workers) edges.push({ from: w.id, to: synth.id });
+          for (const r of reviewers) edges.push({ from: r.id, to: synth.id });
+          edges.push({ from: synth.id, to: "__output__" });
+        } else {
+          for (const r of reviewers) edges.push({ from: r.id, to: "__output__" });
+        }
+      } else if (synth) {
+        for (const w of workers) edges.push({ from: w.id, to: synth.id });
+        edges.push({ from: synth.id, to: "__output__" });
+      } else {
+        for (const w of workers) edges.push({ from: w.id, to: "__output__" });
+      }
+      return edges;
+    }
 
     if (team.mode === "explore_prune" && agents.length >= 3) {
       const synth = agents.find(a => a.is_synthesizer) || agents[agents.length - 1];
@@ -2392,6 +2475,43 @@
     return edges;
   }
 
+  function ensureBoundaryEdges(team) {
+    const agents = team.agents || [];
+    const edges = (team.graph && Array.isArray(team.graph.edges)) ? team.graph.edges : [];
+    if (!agents.length || !edges.length) return;
+    const ids = agents.map(a => a.id);
+    const idSet = new Set(ids);
+    const seen = new Set(edges.map(e => `${e.from}->${e.to}`));
+    const inDeg = new Map(ids.map(id => [id, 0]));
+    const outDeg = new Map(ids.map(id => [id, 0]));
+    let hasInput = false;
+    let hasOutput = false;
+    for (const e of edges) {
+      if (e.from === "__input__") hasInput = true;
+      if (e.to === "__output__") hasOutput = true;
+      if (idSet.has(e.from) && idSet.has(e.to)) {
+        outDeg.set(e.from, outDeg.get(e.from) + 1);
+        inDeg.set(e.to, inDeg.get(e.to) + 1);
+      }
+    }
+    if (!hasInput) {
+      const roots = ids.filter(id => inDeg.get(id) === 0);
+      const prepend = [];
+      for (const id of roots) {
+        const k = `__input__->${id}`;
+        if (!seen.has(k)) { seen.add(k); prepend.push({ from: "__input__", to: id }); }
+      }
+      if (prepend.length) edges.unshift(...prepend);
+    }
+    if (!hasOutput) {
+      const leaves = ids.filter(id => outDeg.get(id) === 0);
+      for (const id of leaves) {
+        const k = `${id}->__output__`;
+        if (!seen.has(k)) { seen.add(k); edges.push({ from: id, to: "__output__" }); }
+      }
+    }
+  }
+
   function ensureDraftGraph(team) {
     if (!team.graph || typeof team.graph !== "object") {
       team.graph = { nodes: {}, edges: defaultEdgesForTeam(team) };
@@ -2400,6 +2520,8 @@
     }
     if (!Array.isArray(team.graph.edges) || !team.graph.edges.length) {
       team.graph.edges = defaultEdgesForTeam(team);
+    } else {
+      ensureBoundaryEdges(team);
     }
     if (!team.graph.nodes || typeof team.graph.nodes !== "object") {
       team.graph.nodes = {};
@@ -2444,20 +2566,16 @@
     }
 
     const nodes = {};
-    const rowGap = 76;
-    const colGap = 28;
-    const startX = 12;
+    const rowGap = 78;
+    const colGap = 40;
+    const startX = 16;
     const maxPerLayer = Math.max(1, ...layers.map(l => l.length));
-    const centerY = Math.max(158, Math.round((maxPerLayer * rowGap) / 2 + 38));
-
-    // If > 2 agent columns (like a 3-wave 6-agent graph), wrap final wave cleanly onto row 2 so everything fits cleanly
-    const wrapLastWave = layers.length >= 3 && layers[layers.length - 1].length === 1 && agents.length >= 5;
-    const mainLayers = wrapLastWave ? layers.slice(0, -1) : layers;
+    const centerY = Math.max(158, Math.round((maxPerLayer * rowGap) / 2 + 44));
 
     nodes.__input__ = { x: startX, y: Math.round(centerY - PILL_H / 2) };
     let x = startX + PILL_W + colGap;
 
-    for (const wave of mainLayers) {
+    for (const wave of layers) {
       const totalH = (wave.length - 1) * rowGap + NODE_H;
       let y = Math.round(centerY - totalH / 2);
       for (const id of wave) {
@@ -2467,17 +2585,7 @@
       x += NODE_W + colGap;
     }
 
-    if (wrapLastWave) {
-      const lastId = layers[layers.length - 1][0];
-      const maxBottom = Math.max(...Object.values(nodes).map(p => p.y + NODE_H));
-      const row2Y = maxBottom + 58;
-      const lastX = startX + PILL_W + colGap + 42;
-      nodes[lastId] = { x: lastX, y: row2Y };
-      nodes.__output__ = { x: lastX + NODE_W + colGap, y: Math.round(row2Y + (NODE_H - PILL_H) / 2) };
-    } else {
-      nodes.__output__ = { x, y: Math.round(centerY - PILL_H / 2) };
-    }
-
+    nodes.__output__ = { x, y: Math.round(centerY - PILL_H / 2) };
     team.graph.nodes = nodes;
   }
 
@@ -2486,13 +2594,37 @@
     return { w: NODE_W, h: NODE_H };
   }
 
-  function buildEdgePath(fromPos, fromDims, toPos, toDims) {
+  function buildEdgePath(fromPos, fromDims, toPos, toDims, allNodes = null, fromId = "", toId = "") {
     const x1 = fromPos.x + fromDims.w;
     const y1 = fromPos.y + fromDims.h / 2;
     const x2 = toPos.x;
     const y2 = toPos.y + toDims.h / 2;
 
     if (x2 >= x1 + 14) {
+      // Smoothly arch skip-edges around intermediate wave nodes so multi-wave DAG wires stay crisp
+      if (allNodes && x2 - x1 > NODE_W + 44) {
+        let minBlockY = Infinity;
+        let maxBlockY = -Infinity;
+        let blocked = false;
+        for (const [nid, pos] of Object.entries(allNodes)) {
+          if (nid === fromId || nid === toId || !pos) continue;
+          const d = nodeDims(nid);
+          if (pos.x + d.w > x1 + 8 && pos.x < x2 - 8) {
+            minBlockY = Math.min(minBlockY, pos.y);
+            maxBlockY = Math.max(maxBlockY, pos.y + d.h);
+            const t = Math.max(0, Math.min(1, ((pos.x + d.w / 2) - x1) / (x2 - x1)));
+            const lineY = y1 + (y2 - y1) * t;
+            if (lineY >= pos.y - 10 && lineY <= pos.y + d.h + 10) blocked = true;
+          }
+        }
+        if (blocked && Number.isFinite(minBlockY) && Number.isFinite(maxBlockY)) {
+          const midY = (y1 + y2) / 2;
+          const topDist = Math.abs(midY - (minBlockY - 26));
+          const botDist = Math.abs(midY - (maxBlockY + 26));
+          const archY = topDist <= botDist ? minBlockY - 26 : maxBlockY + 26;
+          return `M ${x1} ${y1} C ${x1 + 38} ${archY}, ${x2 - 38} ${archY}, ${x2 - 3} ${y2}`;
+        }
+      }
       const dx = Math.max(18, Math.min(64, (x2 - x1) * 0.5));
       return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2 - 3} ${y2}`;
     }
@@ -2923,12 +3055,20 @@
       `;
     }).join("");
 
+    const waveCountSuffix = (team.mode === "graph" && waves.length >= 2)
+      ? ` · ${waves.length} ${lang() === "vi" ? "tầng" : "waves"}`
+      : "";
+    const extraContext = String(run.context || "").replace(/\s+/g, " ").trim();
+    const contextHtml = extraContext
+      ? `<div class="rb-context"><span class="rb-flow-label">${esc(tr("ready_context"))}</span> ${esc(extraContext)}</div>`
+      : "";
+
     return `
       <div class="ready-brief" data-ready-brief>
         <div class="rb-head">
           <div class="rb-title-wrap">
             <span class="rb-title">${esc(team.name || "")}</span>
-            <span class="rb-mode">${esc(modeLabel)}</span>
+            <span class="rb-mode">${esc(modeLabel + waveCountSuffix)}</span>
           </div>
           <span class="rb-hint">${esc(tr("ready_hint"))}</span>
         </div>
@@ -2936,6 +3076,7 @@
           <span class="rb-flow-label">${esc(tr("ready_flow"))}</span>
           ${flowHtml}
         </div>
+        ${contextHtml}
         <div class="rb-agents">${agentsHtml}</div>
       </div>
     `;
@@ -2944,7 +3085,7 @@
   function readyBriefSignature(run, team) {
     const agSig = (team.agents || []).map(a => `${a.id}:${a.name}:${a.role}:${a.prompt}:${a.is_critic ? 1 : 0}:${a.is_synthesizer ? 1 : 0}:${a.is_judge ? 1 : 0}:${a.approval_after ? 1 : 0}:${a.bot?.color || ""}`).join("|");
     const waveSig = JSON.stringify(run.execution_waves || []);
-    return `${run.run_id}::${lang()}::${team.name}::${team.mode}::${agSig}::${waveSig}`;
+    return `${run.run_id}::${lang()}::${team.name}::${team.mode}::${run.goal || ""}::${run.context || ""}::${agSig}::${waveSig}`;
   }
 
   function patchStageDynamicState(team) {
@@ -3280,7 +3421,7 @@
       const p1 = nodes[e.from];
       const p2 = nodes[e.to];
       if (!p1 || !p2) return "";
-      const d = buildEdgePath(p1, nodeDims(e.from), p2, nodeDims(e.to));
+      const d = buildEdgePath(p1, nodeDims(e.from), p2, nodeDims(e.to), nodes, e.from, e.to);
       const hi = selectedNodeId && (e.from === selectedNodeId || e.to === selectedNodeId);
       return `<g class="edge-group" data-del-edge="${idx}">
         <path class="edge-hit" d="${d}"/>
@@ -3354,10 +3495,12 @@
       const dotTag = ag.approval_after
         ? '<span class="node-tag-dot" style="background:#059669" title="Approval gate"></span>'
         : ag.is_critic
-          ? '<span class="node-tag-dot" style="background:#e11d48" title="Critic"></span>'
-          : ag.is_synthesizer
-            ? '<span class="node-tag-dot" style="background:#5b5be6" title="Synthesizer"></span>'
-            : "";
+          ? '<span class="node-tag-dot" style="background:#e11d48" title="Critic / Red-Team"></span>'
+          : ag.is_judge
+            ? '<span class="node-tag-dot" style="background:#d97706" title="Pairwise Judge"></span>'
+            : ag.is_synthesizer
+              ? '<span class="node-tag-dot" style="background:#5b5be6" title="Synthesizer"></span>'
+              : "";
 
       return `
         <div class="c-node ${selectedNodeId === ag.id ? "selected" : ""}" data-node="${esc(ag.id)}" style="left:${pos.x}px;top:${pos.y}px;width:${NODE_W}px;height:${NODE_H}px">
@@ -3454,16 +3597,31 @@
           <textarea data-ag-field="prompt">${esc(ag.prompt)}</textarea>
         </div>
 
+        <div class="field">
+          <label>${esc(tr("prior_lens"))}</label>
+          <input type="text" data-ag-field="prior_lens" placeholder="${esc(tr("prior_lens_ph"))}" value="${esc(ag.prior_lens || "")}"/>
+        </div>
+
+        <div class="field">
+          <label>${esc(tr("output_hint"))}</label>
+          <input type="text" data-ag-field="output_hint" placeholder="${esc(tr("output_hint_ph"))}" value="${esc(ag.output_hint || "")}"/>
+        </div>
+
         <div class="toggle-row" data-toggle-ag="approval_after">
           <span>${esc(tr("approval_after"))}</span>
           <span class="switch ${ag.approval_after ? "on" : ""}"></span>
         </div>
-        ${draft.mode === "critic_loop" ? `
+        ${(draft.mode === "critic_loop" || draft.mode === "graph") ? `
           <div class="toggle-row" data-toggle-ag="is_critic">
             <span>${esc(tr("is_critic"))}</span>
             <span class="switch ${ag.is_critic ? "on" : ""}"></span>
           </div>` : ""}
-        ${draft.mode === "debate" ? `
+        ${(draft.mode === "graph" || draft.mode === "explore_prune") ? `
+          <div class="toggle-row" data-toggle-ag="is_judge">
+            <span>${esc(tr("is_judge"))}</span>
+            <span class="switch ${ag.is_judge ? "on" : ""}"></span>
+          </div>` : ""}
+        ${(draft.mode === "debate" || draft.mode === "graph" || draft.mode === "explore_prune") ? `
           <div class="toggle-row" data-toggle-ag="is_synthesizer">
             <span>${esc(tr("is_synth"))}</span>
             <span class="switch ${ag.is_synthesizer ? "on" : ""}"></span>
@@ -3667,14 +3825,14 @@
       if (run && run.run_id) {
         const res = await request("tools/call", {
           name: "start_stage_run",
-          arguments: { run_id: run.run_id },
+          arguments: { run_id: run.run_id, user_confirmed: true },
         });
         if (res && res.structuredContent) applyPayload(res.structuredContent);
         const vi = runLang() === "vi";
         const sent = sendChatPrompt(vi ? "Chạy" : "Run");
         showToast(tr(sent ? "run_sent" : "no_chat_surface"));
       } else if (team) {
-        const sent = sendChatPrompt(`/solomon now @${team.id}`);
+        const sent = sendChatPrompt(`/solomon @${team.id}`);
         showToast(tr(sent ? "run_sent" : "no_chat_surface"));
       }
     } catch (err) {
@@ -4399,8 +4557,21 @@
     if (el.dataset.toggleAg && ag) {
       const field = el.dataset.toggleAg;
       const nextVal = !ag[field];
-      if ((field === "is_critic" || field === "is_synthesizer") && nextVal) {
-        draft.agents.forEach(x => { x[field] = false; });
+      if (nextVal) {
+        // Keep single synthesizer globally; single critic in critic_loop; single judge in explore_prune
+        if (field === "is_synthesizer") {
+          draft.agents.forEach(x => { x.is_synthesizer = false; });
+        } else if (field === "is_critic" && draft.mode === "critic_loop") {
+          draft.agents.forEach(x => { x.is_critic = false; });
+        } else if (field === "is_judge" && draft.mode === "explore_prune") {
+          draft.agents.forEach(x => { x.is_judge = false; });
+        }
+        // An agent holds one primary special role at a time
+        if (["is_critic", "is_judge", "is_synthesizer"].includes(field)) {
+          ag.is_critic = false;
+          ag.is_judge = false;
+          ag.is_synthesizer = false;
+        }
       }
       ag[field] = nextVal;
       renderCanvasNodesAndEdges();

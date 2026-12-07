@@ -354,15 +354,88 @@ export function normalizeAgent(raw, index = 0) {
 }
 
 /**
- * Normalize optional Canvas workflow graph (node positions + directed edges).
+ * Infer layered parallel structure for edge-less `mode: "graph"` workflows:
+ * Wave 0: independent workers -> Wave 1 (optional): critics/judges -> Final Wave: synthesizer.
+ * Shared across engine wave scheduling and Canvas auto-wiring for 100% Stage<->Canvas parity.
  */
-export function normalizeGraph(rawGraph, agents) {
+export function inferGraphLayers(agents) {
+  if (!Array.isArray(agents) || !agents.length) {
+    return { workers: [], reviewers: [], synth: null };
+  }
+  const explicitSynth = agents.find((a) => a.is_synthesizer) || null;
+  const synth = explicitSynth || (agents.length >= 3 ? agents[agents.length - 1] : null);
+  const nonSynth = synth ? agents.filter((a) => a.id !== synth.id) : [...agents];
+  const explicitReviewers = nonSynth.filter((a) => a.is_critic || a.is_judge);
+  const workers = nonSynth.filter((a) => !a.is_critic && !a.is_judge);
+
+  if (workers.length > 0 && explicitReviewers.length > 0) {
+    return { workers, reviewers: explicitReviewers, synth };
+  }
+  return { workers: nonSynth, reviewers: [], synth };
+}
+
+function buildNodeAliasMap(agents, rawAgents = null) {
+  const aliasMap = new Map();
+  const ambiguous = new Set();
+  const register = (key, targetId) => {
+    const clean = String(key || "").trim();
+    if (!clean || clean === "__input__" || clean === "__output__") return;
+    for (const variant of [clean, clean.toLowerCase(), slugify(clean, "")]) {
+      if (!variant) continue;
+      if (ambiguous.has(variant)) continue;
+      if (aliasMap.has(variant) && aliasMap.get(variant) !== targetId) {
+        aliasMap.delete(variant);
+        ambiguous.add(variant);
+      } else {
+        aliasMap.set(variant, targetId);
+      }
+    }
+  };
+
+  agents.forEach((ag, idx) => {
+    register(ag.id, ag.id);
+    register(ag.name, ag.id);
+    const raw = Array.isArray(rawAgents) ? rawAgents[idx] : null;
+    if (raw && typeof raw === "object") {
+      register(raw.id, ag.id);
+      register(raw.name, ag.id);
+    }
+  });
+  return aliasMap;
+}
+
+/**
+ * Normalize optional Canvas workflow graph (node positions + directed edges).
+ * Resolves unslugified / accented / snake_case agent references and auto-wires
+ * missing `__input__` / `__output__` boundary edges when agent edges are present.
+ */
+export function normalizeGraph(rawGraph, agents, rawAgents = null) {
   if (!rawGraph || typeof rawGraph !== "object") return null;
-  const validNodeIds = new Set(["__input__", "__output__", ...agents.map((a) => a.id)]);
+  const agentIds = agents.map((a) => a.id);
+  const agentIdSet = new Set(agentIds);
+  const validNodeIds = new Set(["__input__", "__output__", ...agentIds]);
+  const aliasMap = buildNodeAliasMap(agents, rawAgents);
+
+  const resolveNodeId = (rawVal) => {
+    const s = String(rawVal || "").trim();
+    if (!s) return null;
+    if (validNodeIds.has(s)) return s;
+    const lower = s.toLowerCase();
+    if (aliasMap.has(s)) return aliasMap.get(s);
+    if (aliasMap.has(lower)) return aliasMap.get(lower);
+    const slug = slugify(s, "");
+    if (slug && validNodeIds.has(slug)) return slug;
+    if (slug && aliasMap.has(slug)) return aliasMap.get(slug);
+    if (lower === "input" || lower === "__start__" || lower === "start") return "__input__";
+    if (lower === "output" || lower === "__end__" || lower === "end") return "__output__";
+    return null;
+  };
+
   const nodes = {};
   if (rawGraph.nodes && typeof rawGraph.nodes === "object") {
-    for (const [nid, pos] of Object.entries(rawGraph.nodes)) {
-      if (!validNodeIds.has(nid) || !pos || typeof pos !== "object") continue;
+    for (const [rawNid, pos] of Object.entries(rawGraph.nodes)) {
+      const nid = resolveNodeId(rawNid);
+      if (!nid || !pos || typeof pos !== "object") continue;
       const x = Number(pos.x);
       const y = Number(pos.y);
       if (Number.isFinite(x) && Number.isFinite(y)) {
@@ -378,16 +451,56 @@ export function normalizeGraph(rawGraph, agents) {
   if (Array.isArray(rawGraph.edges)) {
     for (const e of rawGraph.edges) {
       if (!e || typeof e !== "object") continue;
-      const from = String(e.from || "").trim();
-      const to = String(e.to || "").trim();
-      if (!validNodeIds.has(from) || !validNodeIds.has(to) || from === to) continue;
+      const from = resolveNodeId(e.from);
+      const to = resolveNodeId(e.to);
+      if (!from || !to || from === to) continue;
       if (from === "__output__" || to === "__input__") continue;
+      if (from === "__input__" && to === "__output__") continue;
       const key = `${from}->${to}`;
       if (seenEdge.has(key)) continue;
       seenEdge.add(key);
       edges.push({ from, to });
     }
   }
+
+  // Auto-wire missing __input__ / __output__ boundaries when agent edges were specified
+  if (edges.length > 0 && agentIds.length > 0) {
+    const inDeg = new Map(agentIds.map((id) => [id, 0]));
+    const outDeg = new Map(agentIds.map((id) => [id, 0]));
+    let hasInputEdge = false;
+    let hasOutputEdge = false;
+    for (const e of edges) {
+      if (e.from === "__input__") hasInputEdge = true;
+      if (e.to === "__output__") hasOutputEdge = true;
+      if (agentIdSet.has(e.from) && agentIdSet.has(e.to)) {
+        outDeg.set(e.from, outDeg.get(e.from) + 1);
+        inDeg.set(e.to, inDeg.get(e.to) + 1);
+      }
+    }
+    if (!hasInputEdge) {
+      const roots = agentIds.filter((id) => inDeg.get(id) === 0);
+      const prepend = [];
+      for (const id of roots) {
+        const key = `__input__->${id}`;
+        if (!seenEdge.has(key)) {
+          seenEdge.add(key);
+          prepend.push({ from: "__input__", to: id });
+        }
+      }
+      if (prepend.length) edges.unshift(...prepend);
+    }
+    if (!hasOutputEdge) {
+      const leaves = agentIds.filter((id) => outDeg.get(id) === 0);
+      for (const id of leaves) {
+        const key = `${id}->__output__`;
+        if (!seenEdge.has(key)) {
+          seenEdge.add(key);
+          edges.push({ from: id, to: "__output__" });
+        }
+      }
+    }
+  }
+
   if (!Object.keys(nodes).length && !edges.length) return null;
   return { nodes, edges };
 }
@@ -456,7 +569,7 @@ export function normalizeTeam(raw, opts = {}) {
     return { ...norm, id: uniqueId };
   });
 
-  const graph = normalizeGraph(raw.graph, agents);
+  const graph = normalizeGraph(raw.graph, agents, raw.agents);
   // Automatically honor parallel DAG topology when edges branch even if mode defaulted to "pipeline"
   if (mode === "pipeline" && graphHasParallelBranches(graph, agents)) {
     mode = "graph";

@@ -126,7 +126,7 @@ Gõ `/solomon` (hoặc `@solomon`, hay `$solomon` trên Codex) kèm điều bạ
 /solomon Đánh giá luồng onboarding hiện tại và đề xuất 3 cải tiến hiệu quả nhất
 ```
 
-Mặc định, Solomon sẽ mở **bản xem trước** gồm đội hình và các bước phối hợp để bạn kiểm tra, chỉnh sửa nhanh trên Canvas hoặc bấm **Run** để chạy. Muốn bỏ qua bước xem trước và chạy ngay lập tức, hãy dùng `/solomon now <mục tiêu>`.
+Solomon luôn mở **bước xác nhận workflow** trước để bạn xem rõ đội hình và luồng phối hợp, bổ sung hoặc chỉnh sửa ngay trong chat / trên Canvas nếu muốn, rồi mới bấm **Run** để bắt đầu chạy.
 
 <p align="center">
   <img src="docs/images/stage-ready.png" alt="Xem trước đội hình Solomon trước khi chạy" width="100%" />
@@ -157,8 +157,7 @@ Hoặc nói tự nhiên trong chat — ví dụ: *"Tạo workflow tranh biện g
 
 | Lệnh | Tác dụng |
 | --- | --- |
-| `/solomon <mục tiêu>` | Mở xem trước đội hình & luồng làm việc, sau đó bấm **Run** |
-| `/solomon now <mục tiêu>` | Bỏ qua xem trước và chạy ngay lập tức |
+| `/solomon <mục tiêu>` | Xem trước, xác nhận hoặc bổ sung workflow rồi bấm **Run** |
 | `/solomon create <mô tả>` | Thiết kế và lưu một workflow tuỳ chỉnh từ khung chat |
 | `/solomon @<workflow> <mục tiêu>` | Chạy một workflow đã lưu theo tên |
 | `/solomon studio [workflow]` | Mở Canvas tuỳ chỉnh đội hình & trang phục |

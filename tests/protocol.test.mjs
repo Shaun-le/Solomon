@@ -11,7 +11,7 @@ import { SolomonStore } from "../src/store.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-test("MCP protocol exposes tools, prompts, manual preview-first instructions, and valid MCP App HTML", async () => {
+test("MCP protocol exposes tools, prompts, mandatory workflow confirmation instructions, and valid MCP App HTML", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-proto-"));
   try {
     const store = new SolomonStore({ dataDir: dir });
@@ -26,15 +26,20 @@ test("MCP protocol exposes tools, prompts, manual preview-first instructions, an
     });
     assert.equal(init.result.serverInfo.name, "solomon");
     assert.match(init.result.instructions, /AUTO-STAGE MODE = MANUAL \(default\)/);
-    assert.match(init.result.instructions, /PREVIEW-FIRST WORKFLOW/);
+    assert.match(init.result.instructions, /MANDATORY WORKFLOW CONFIRMATION BEFORE RUNNING/);
     assert.match(init.result.instructions, /LANGUAGE MATCHING/);
 
     const listed = await proto.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const tools = listed.result.tools;
     const summon = tools.find((t) => t.name === "summon_stage");
+    const startStage = tools.find((t) => t.name === "start_stage_run");
+    const updateRunTeam = tools.find((t) => t.name === "update_run_team");
     const viewStage = tools.find((t) => t.name === "view_stage");
     const openStudio = tools.find((t) => t.name === "open_studio");
     const stateTool = tools.find((t) => t.name === "get_stage_state");
+    assert.equal(summon.inputSchema.properties.auto_start, undefined, "summon_stage must not expose auto_start bypass");
+    assert.ok(startStage.inputSchema.properties.user_confirmed, "start_stage_run must expose user_confirmed guard");
+    assert.equal(updateRunTeam._meta, undefined, "update_run_team must be callable by chat AI to supplement workflow before Run");
     assert.equal(summon._meta.ui.resourceUri, STAGE_URI);
     assert.equal(summon._meta["com.google.antigravity/ui"], undefined);
     assert.deepEqual(viewStage._meta["com.google.antigravity/ui"].entrypoints, [
@@ -67,6 +72,8 @@ test("MCP protocol exposes tools, prompts, manual preview-first instructions, an
     assert.match(html, /data-save-run-wf/);
     assert.match(html, /function applyDraftToCurrentRun\(/);
     assert.match(html, /arg\.user_confirmed = true;/);
+    assert.match(html, /arguments:\s*\{\s*run_id:\s*run\.run_id,\s*user_confirmed:\s*true\s*\}/);
+    assert.doesNotMatch(html, /\/solomon now/);
     assert.match(html, /save_wf_decline/);
     // Canvas Run must NOT silently call saveDraftTeam() on active runs
     const canvasRunBlock = html.match(/if \(el\.dataset\.canvasRun !== undefined\) \{[\s\S]*?return;\s*\}/);
@@ -77,12 +84,56 @@ test("MCP protocol exposes tools, prompts, manual preview-first instructions, an
     assert.match(html, /function measureContentHeight\(/);
     assert.doesNotMatch(html, /el\.scrollHeight/);
 
+    // Verify Canvas defaultEdgesForTeam matches engine parallel graph inference (2-wave & 3-wave layered DAGs)
+    const defaultEdgesFnMatch = match[1].match(/function defaultEdgesForTeam\(team\) \{[\s\S]*?\n  \}\n\n  function ensureBoundaryEdges/);
+    assert.ok(defaultEdgesFnMatch, "stage.html must define defaultEdgesForTeam before ensureBoundaryEdges");
+    const defaultEdgesForTeam = new Function(
+      "team",
+      defaultEdgesFnMatch[0].replace(/\n\n  function ensureBoundaryEdges$/, "") + "\nreturn defaultEdgesForTeam(team);"
+    );
+    const twoWaveEdges = defaultEdgesForTeam({
+      mode: "graph",
+      agents: [
+        { id: "trend" },
+        { id: "revenue" },
+        { id: "competition" },
+        { id: "strategist" },
+      ],
+    }).map((e) => `${e.from}->${e.to}`);
+    assert.ok(twoWaveEdges.includes("__input__->trend"));
+    assert.ok(twoWaveEdges.includes("__input__->revenue"));
+    assert.ok(twoWaveEdges.includes("__input__->competition"));
+    assert.ok(twoWaveEdges.includes("trend->strategist"));
+    assert.ok(twoWaveEdges.includes("revenue->strategist"));
+    assert.ok(twoWaveEdges.includes("competition->strategist"));
+    assert.ok(twoWaveEdges.includes("strategist->__output__"));
+    assert.ok(!twoWaveEdges.includes("trend->revenue"), "parallel graph workers must not be chained sequentially");
+
+    const threeWaveEdges = defaultEdgesForTeam({
+      mode: "graph",
+      agents: [
+        { id: "a" },
+        { id: "b" },
+        { id: "red-team", is_critic: true },
+        { id: "chief", is_synthesizer: true },
+      ],
+    }).map((e) => `${e.from}->${e.to}`);
+    assert.ok(threeWaveEdges.includes("__input__->a"));
+    assert.ok(threeWaveEdges.includes("__input__->b"));
+    assert.ok(threeWaveEdges.includes("a->red-team"));
+    assert.ok(threeWaveEdges.includes("b->red-team"));
+    assert.ok(threeWaveEdges.includes("a->chief"));
+    assert.ok(threeWaveEdges.includes("b->chief"));
+    assert.ok(threeWaveEdges.includes("red-team->chief"));
+    assert.ok(threeWaveEdges.includes("chief->__output__"));
+
     const prompts = await proto.handleMessage({ jsonrpc: "2.0", id: 4, method: "prompts/list" });
     assert.equal(prompts.result.prompts[0].name, "solomon");
     assert.ok(prompts.result.prompts.some((p) => p.name === "create-workflow"));
     assert.ok(prompts.result.prompts.some((p) => p.name === "studio"));
     assert.ok(prompts.result.prompts.some((p) => p.name === "debate"));
     assert.match(init.result.instructions, /ZERO PRE-INSTALLED WORKFLOWS/);
+    assert.match(init.result.instructions, /DEEP GRAPH ARCHITECTURE/);
     assert.match(init.result.instructions, /EXPLICIT COMMANDS \(`\/solomon` \/ `@solomon` \/ `\$solomon`\)/);
 
     const slashPrompt = await proto.handleMessage({
@@ -118,7 +169,7 @@ test("MCP protocol exposes tools, prompts, manual preview-first instructions, an
   }
 });
 
-test("stdio server handles end-to-end JSON-RPC session with preview-first default and explicit immediate run", async () => {
+test("stdio server enforces mandatory workflow confirmation, chat supplementation, and user_confirmed Run guard", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "solomon-stdio-"));
   const entry = fs.existsSync(path.join(root, "server", "index.mjs"))
     ? path.join(root, "server", "index.mjs")
@@ -182,14 +233,15 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first defaul
     assert.equal(r2.result.structuredContent.run.status, "ready");
     assert.equal(r2.result.structuredContent.run.language, "en");
     assert.equal(r2.result.structuredContent.current_brief, null);
+    assert.equal(r2.result.structuredContent.require_workflow_confirmation, true);
     assert.match(r2.result.content[0].text, /PROPOSED MULTI-AGENT SQUAD/);
-    assert.match(r2.result.content[0].text, /STAGE READY/);
+    assert.match(r2.result.content[0].text, /WORKFLOW CONFIRMATION REQUIRED/);
 
-    // Clicking Run calls start_stage_run -> activates Agent #1 with English brief
-    const r2Run = await sendAndWait(
+    // Premature start_stage_run without user_confirmed: true is blocked while status === "ready"
+    const r2Blocked = await sendAndWait(
       {
         jsonrpc: "2.0",
-        id: 21,
+        id: 20,
         method: "tools/call",
         params: {
           name: "start_stage_run",
@@ -198,9 +250,54 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first defaul
       },
       3
     );
+    assert.equal(r2Blocked.result.isError, true);
+    assert.match(r2Blocked.result.content[0].text, /WORKFLOW CONFIRMATION REQUIRED/);
+
+    // User supplements extra constraint & adds a 3rd agent before clicking Run via update_run_team
+    const supplementedTeam = structuredClone(r2.result.structuredContent.run.team);
+    supplementedTeam.agents.push({
+      id: "security",
+      name: "Security",
+      role: "Security Auditor",
+      prompt: "Audit security threats.",
+    });
+    const r2Updated = await sendAndWait(
+      {
+        jsonrpc: "2.0",
+        id: 201,
+        method: "tools/call",
+        params: {
+          name: "update_run_team",
+          arguments: {
+            run_id: r2.result.structuredContent.run.run_id,
+            team: supplementedTeam,
+            context: "Keep latency under 50ms.",
+          },
+        },
+      },
+      4
+    );
+    assert.equal(r2Updated.result.structuredContent.run.status, "ready");
+    assert.equal(r2Updated.result.structuredContent.run.team.agents.length, 3);
+    assert.equal(r2Updated.result.structuredContent.run.context, "Keep latency under 50ms.");
+
+    // Clicking Run calls start_stage_run with user_confirmed: true -> activates Agent #1 with English brief & supplemented context
+    const r2Run = await sendAndWait(
+      {
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "start_stage_run",
+          arguments: { run_id: r2.result.structuredContent.run.run_id, user_confirmed: true },
+        },
+      },
+      5
+    );
     assert.equal(r2Run.result.structuredContent.run.status, "running");
     assert.equal(r2Run.result.structuredContent.current_brief.agent_id, "analyst");
     assert.equal(r2Run.result.structuredContent.current_brief.language, "en");
+    assert.equal(r2Run.result.structuredContent.current_brief.context, "Keep latency under 50ms.");
 
     // save_team without explicit user_confirmed: true must be rejected without saving
     const r3Denied = await sendAndWait(
@@ -221,7 +318,7 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first defaul
           },
         },
       },
-      4
+      6
     );
     assert.equal(r3Denied.result.isError, true);
     assert.match(r3Denied.result.content[0].text, /CONFIRMATION REQUIRED|XÁC NHẬN RÕ RÀNG/);
@@ -246,11 +343,11 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first defaul
           },
         },
       },
-      5
+      7
     );
     assert.equal(r3.result.structuredContent.team.id, "my-trio");
 
-    // Explicit auto_start: true (for /solomon now) starts running immediately with the first turn brief
+    // Even if a caller passes legacy auto_start: true, summon_stage MUST still open in `ready` state awaiting workflow confirmation
     const r4 = await sendAndWait(
       {
         jsonrpc: "2.0",
@@ -261,11 +358,12 @@ test("stdio server handles end-to-end JSON-RPC session with preview-first defaul
           arguments: { goal: "Run saved default workflow", auto_start: true },
         },
       },
-      6
+      8
     );
     assert.equal(r4.result.structuredContent.run.team.id, "my-trio");
-    assert.equal(r4.result.structuredContent.run.status, "running");
-    assert.equal(r4.result.structuredContent.current_brief.agent_id, "planner");
+    assert.equal(r4.result.structuredContent.run.status, "ready");
+    assert.equal(r4.result.structuredContent.current_brief, null);
+    assert.equal(r4.result.structuredContent.require_workflow_confirmation, true);
   } finally {
     if (child && !child.killed) {
       child.stdin.end();
@@ -333,7 +431,6 @@ test("completed run prompts to save unsaved/modified workflows and skips prompt 
         name: "summon_stage",
         arguments: {
           goal: "Đánh giá kiến trúc microservices",
-          auto_start: true,
           custom_agents: [
             { id: "a1", name: "Phân tích", role: "Analyst", prompt: "Phân tích." },
             { id: "a2", name: "Tổng hợp", role: "Synthesizer", prompt: "Tổng hợp." },
@@ -342,6 +439,13 @@ test("completed run prompts to save unsaved/modified workflows and skips prompt 
       },
     });
     const runId1 = s1.result.structuredContent.run.run_id;
+    assert.equal(s1.result.structuredContent.run.status, "ready");
+    await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: { name: "start_stage_run", arguments: { run_id: runId1, user_confirmed: true } },
+    });
     await proto.handleMessage({
       jsonrpc: "2.0",
       id: 2,
@@ -395,9 +499,15 @@ test("completed run prompts to save unsaved/modified workflows and skips prompt 
       jsonrpc: "2.0",
       id: 4,
       method: "tools/call",
-      params: { name: "summon_stage", arguments: { goal: "Review API design", team_id: "saved-pair", auto_start: true } },
+      params: { name: "summon_stage", arguments: { goal: "Review API design", team_id: "saved-pair" } },
     });
     const runId2 = s2.result.structuredContent.run.run_id;
+    await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 41,
+      method: "tools/call",
+      params: { name: "start_stage_run", arguments: { run_id: runId2, user_confirmed: true } },
+    });
     await proto.handleMessage({
       jsonrpc: "2.0",
       id: 5,
@@ -420,7 +530,7 @@ test("completed run prompts to save unsaved/modified workflows and skips prompt 
       jsonrpc: "2.0",
       id: 7,
       method: "tools/call",
-      params: { name: "summon_stage", arguments: { goal: "Review API v2", team_id: "saved-pair", auto_start: false } },
+      params: { name: "summon_stage", arguments: { goal: "Review API v2", team_id: "saved-pair" } },
     });
     const runId3 = s3.result.structuredContent.run.run_id;
     const editedTeam = structuredClone(s3.result.structuredContent.run.team);
@@ -435,7 +545,7 @@ test("completed run prompts to save unsaved/modified workflows and skips prompt 
       jsonrpc: "2.0",
       id: 9,
       method: "tools/call",
-      params: { name: "start_stage_run", arguments: { run_id: runId3 } },
+      params: { name: "start_stage_run", arguments: { run_id: runId3, user_confirmed: true } },
     });
     await proto.handleMessage({
       jsonrpc: "2.0",
@@ -476,7 +586,6 @@ test("start_stage_run and cancel_run support optional run_id and keep running ou
         name: "summon_stage",
         arguments: {
           goal: "Design cache invalidation",
-          auto_start: false,
           custom_agents: [
             { id: "arch", name: "Architect", role: "Architect", prompt: "Design caching strategy." },
             { id: "rev", name: "Reviewer", role: "Reviewer", prompt: "Review failure modes." },
@@ -488,19 +597,28 @@ test("start_stage_run and cancel_run support optional run_id and keep running ou
     assert.equal(staged.result.structuredContent.run.status, "ready");
     assert.ok(Array.isArray(staged.result.structuredContent.run.execution_waves));
 
-    // Omitting run_id starts the latest ready run cleanly (used after short "Run" trigger)
+    // Omitting user_confirmed on a ready run is rejected
+    const blockedStart = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 19,
+      method: "tools/call",
+      params: { name: "start_stage_run", arguments: {} },
+    });
+    assert.equal(blockedStart.result.isError, true);
+
+    // Omitting run_id with user_confirmed: true starts the latest ready run cleanly (used after user confirms / clicks Run)
     const started = await proto.handleMessage({
       jsonrpc: "2.0",
       id: 2,
       method: "tools/call",
-      params: { name: "start_stage_run", arguments: {} },
+      params: { name: "start_stage_run", arguments: { user_confirmed: true } },
     });
     assert.equal(started.result.structuredContent.run.run_id, runId);
     assert.equal(started.result.structuredContent.run.status, "running");
     assert.equal(started.result.structuredContent.current_brief.agent_id, "arch");
     assert.match(started.result.content[0].text, /STAGE RUNNING/);
 
-    // Calling start_stage_run again while already running returns active brief idempotently
+    // Calling start_stage_run again while already running returns active brief idempotently (even if user_confirmed omitted)
     const resumed = await proto.handleMessage({
       jsonrpc: "2.0",
       id: 3,
@@ -575,7 +693,7 @@ test("Subagent Conductor emits isolated subagent_prompts, prevents duplicate sib
     assert.match(init.result.instructions, /invoke_subagent/);
     assert.match(init.result.instructions, /waiting_siblings/);
 
-    const started = await proto.handleMessage({
+    const staged = await proto.handleMessage({
       jsonrpc: "2.0",
       id: 2,
       method: "tools/call",
@@ -584,7 +702,6 @@ test("Subagent Conductor emits isolated subagent_prompts, prevents duplicate sib
         arguments: {
           goal: "Build a parallel JSON API module",
           mode: "graph",
-          auto_start: true,
           custom_agents: [
             { id: "coder", name: "Coder", role: "Engineer", verify_after: ["code_syntax"], prompt: "Write JS helper." },
             { id: "auditor", name: "Auditor", role: "Security", prompt: "Audit threat model." },
@@ -602,8 +719,17 @@ test("Subagent Conductor emits isolated subagent_prompts, prevents duplicate sib
         },
       },
     });
+    const runId = staged.result.structuredContent.run.run_id;
+    const started = await proto.handleMessage({
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: {
+        name: "start_stage_run",
+        arguments: { run_id: runId, user_confirmed: true },
+      },
+    });
     const sc0 = started.result.structuredContent;
-    const runId = sc0.run.run_id;
     assert.equal(sc0.wave_status, "wave_started");
     assert.equal(sc0.wave.is_parallel, true);
     assert.deepEqual(sc0.wave.total_agent_ids, ["coder", "auditor"]);
@@ -750,7 +876,6 @@ test("stdio server serializes simultaneous parallel step_complete bursts without
           arguments: {
             goal: "Parallel burst test",
             mode: "graph",
-            auto_start: true,
             custom_agents: [
               { id: "a", name: "Branch A", role: "A", prompt: "Analyze A." },
               { id: "b", name: "Branch B", role: "B", prompt: "Analyze B." },
@@ -769,8 +894,21 @@ test("stdio server serializes simultaneous parallel step_complete bursts without
         },
       }) + "\n"
     );
-    const [startResp] = await waitForIds([2]);
-    const runId = startResp.result.structuredContent.run.run_id;
+    const [stageResp] = await waitForIds([2]);
+    const runId = stageResp.result.structuredContent.run.run_id;
+    assert.equal(stageResp.result.structuredContent.run.status, "ready");
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "start_stage_run",
+          arguments: { run_id: runId, user_confirmed: true },
+        },
+      }) + "\n"
+    );
+    await waitForIds([21]);
 
     // Fire BOTH parallel step_complete requests back-to-back in a single write burst!
     child.stdin.write(
